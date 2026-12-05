@@ -1,0 +1,8 @@
+{
+  "name": "Holick",
+  "description": "Hololive Official Card Game live market price tracker, adjustable IDR converter, real-time collection portfolio dashboard, and WTS/WTB trade hub.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

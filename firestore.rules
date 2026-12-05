@@ -1,0 +1,1061 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // GLOBAL SAFETY NET (Default Deny)
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // PRIMITIVE HELPERS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email == 'goldy.emasy@gmail.com';
+    }
+
+    function isAdmin() {
+      return isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidHandleKey(key) {
+      return key is string && key.size() == 64 && key.matches('^[0-9a-f]{64}$');
+    }
+
+    function computeHandleKey(name) {
+      return hashing.sha256(name.trim().lower()).toHexString().lower();
+    }
+
+    function isGuestOwnerId(id) {
+      return id is string && id.size() >= 18 && id.size() <= 64 && id.matches('^guest_[a-zA-Z0-9_\\-]{12,58}$');
+    }
+
+    function isInvitedAdmin() {
+      return isVerifiedUser()
+        && request.auth.token.email is string
+        && exists(/databases/$(database)/documents/adminInvites/$(computeHandleKey(request.auth.token.email)));
+    }
+
+    function hasValidGuestBatchProof(guestId, expectedHash) {
+      return isGuestOwnerId(guestId)
+        && isValidHandleKey(expectedHash)
+        && existsAfter(/databases/$(database)/documents/guestAuthProofs/$(guestId))
+        && getAfter(/databases/$(database)/documents/guestAuthProofs/$(guestId)).data.issuedAt == request.time
+        && hashing.sha256(getAfter(/databases/$(database)/documents/guestAuthProofs/$(guestId)).data.proof).toHexString().lower() == expectedHash;
+    }
+
+    function hasUserAccount(uid) {
+      return exists(/databases/$(database)/documents/users/$(uid));
+    }
+
+    function isValidEdition(val) {
+      return val is string && val.size() == 2 && (val == 'JP' || val == 'EN');
+    }
+
+    function isValidCondition(val) {
+      return val is string && val.size() >= 5 && val.size() <= 7 && (
+        val == 'Raw NM' ||
+        val == 'Raw LP' ||
+        val == 'PSA 10' ||
+        val == 'PSA 9' ||
+        val == 'BGS 9.5' ||
+        val == 'CGC 10'
+      );
+    }
+
+    function isValidValuationMode(val) {
+      return val is string && val.size() >= 6 && val.size() <= 8 && (
+        val == 'jp_first' ||
+        val == 'us_first' ||
+        val == 'lowest' ||
+        val == 'highest'
+      );
+    }
+
+    // =========================================================================
+    // VALIDATION BLUEPRINTS (Anti-Update-Gap Helpers)
+    // =========================================================================
+    function isValidAccessConfig(data) {
+      return data.keys().hasAll(['maxUsers', 'currentUserCount', 'registrationOpen', 'updatedAt'])
+        && data.keys().hasOnly([
+          'maxUsers', 'currentUserCount', 'registrationOpen', 'updatedAt',
+          'storageUsedPercent', 'storageUsedBytes', 'storageMeasuredAt'
+        ])
+        && data.maxUsers is int && data.maxUsers >= 1 && data.maxUsers <= 10000
+        && data.currentUserCount is int && data.currentUserCount >= 0 && data.currentUserCount <= 10000
+        && data.registrationOpen is bool
+        && (!('storageUsedPercent' in data) || ((data.storageUsedPercent is int || data.storageUsedPercent is float) && data.storageUsedPercent >= 0 && data.storageUsedPercent <= 100))
+        && (!('storageUsedBytes' in data) || ((data.storageUsedBytes is int || data.storageUsedBytes is float) && data.storageUsedBytes >= 0 && data.storageUsedBytes <= 2000000000))
+        && (!('storageMeasuredAt' in data) || data.storageMeasuredAt is timestamp)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'email', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'createdAt'])
+        && isValidId(data.uid) && data.uid == uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidAdminInvite(data, emailKey) {
+      return data.keys().hasAll(['emailKey', 'email', 'displayName', 'createdByUid', 'createdByEmail', 'createdAt'])
+        && data.keys().hasOnly(['emailKey', 'email', 'displayName', 'createdByUid', 'createdByEmail', 'createdAt'])
+        && isValidHandleKey(data.emailKey) && data.emailKey == emailKey
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && computeHandleKey(data.email) == emailKey
+        && data.displayName is string && data.displayName.size() <= 80
+        && isValidId(data.createdByUid) && data.createdByUid == request.auth.uid
+        && data.createdByEmail is string && data.createdByEmail.size() >= 3 && data.createdByEmail.size() <= 120
+        && data.createdAt is timestamp;
+    }
+
+    function isValidGuestAuthProof(data, guestId) {
+      return data.keys().hasAll(['guestId', 'proof', 'issuedAt'])
+        && data.keys().hasOnly(['guestId', 'proof', 'issuedAt'])
+        && isGuestOwnerId(data.guestId) && data.guestId == guestId
+        && data.proof is string && data.proof.size() >= 16 && data.proof.size() <= 64
+        && data.issuedAt is timestamp;
+    }
+
+    function isValidCollectorHandle(data, handleKey) {
+      return data.keys().hasAll(['handleKey', 'displayName', 'ownerId', 'role', 'updatedAt'])
+        && data.keys().hasOnly(['handleKey', 'displayName', 'ownerId', 'role', 'updatedAt'])
+        && isValidHandleKey(data.handleKey) && data.handleKey == handleKey
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && computeHandleKey(data.displayName) == handleKey
+        && isValidId(data.ownerId)
+        && data.role is string && data.role.size() >= 4 && data.role.size() <= 5 && (data.role == 'user' || data.role == 'admin')
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'photoUrl', 'role',
+          'jpRate', 'usRate', 'valuationMode', 'preferredLang', 'theme',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'handleKey', 'email', 'photoUrl', 'role',
+          'jpRate', 'usRate', 'valuationMode', 'preferredLang', 'theme',
+          'createdAt', 'updatedAt', 'lastActiveAt'
+        ])
+        && isValidId(data.uid) && data.uid == uid
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && (!('handleKey' in data) || isValidHandleKey(data.handleKey))
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 120
+        && data.photoUrl is string && data.photoUrl.size() <= 500
+        && data.role is string && data.role.size() >= 4 && data.role.size() <= 5 && (data.role == 'user' || data.role == 'admin')
+        && (data.jpRate is int || data.jpRate is float) && data.jpRate >= 1 && data.jpRate <= 10000
+        && (data.usRate is int || data.usRate is float) && data.usRate >= 100 && data.usRate <= 200000
+        && isValidValuationMode(data.valuationMode)
+        && data.preferredLang is string && data.preferredLang.size() == 2 && (data.preferredLang == 'jp' || data.preferredLang == 'en')
+        && data.theme is string && data.theme.size() >= 4 && data.theme.size() <= 5 && (data.theme == 'dark' || data.theme == 'light')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('lastActiveAt' in data) || data.lastActiveAt is timestamp);
+    }
+
+    function isValidPortfolioFolder(data, uid, folderId) {
+      return data.keys().hasAll(['id', 'ownerId', 'name', 'isPile', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'ownerId', 'name', 'isPile', 'isDefault', 'createdAt', 'updatedAt'])
+        && isValidId(data.id) && data.id == folderId
+        && isValidId(data.ownerId) && data.ownerId == uid && (data.ownerId == request.auth.uid || isAdmin())
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.isPile is bool
+        && data.isDefault is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPortfolioItem(data, uid, itemId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'variantId', 'edition', 'condition',
+          'quantity', 'buyPriceIdr', 'folderId', 'binder', 'notes',
+          'addedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'variantId', 'edition', 'condition',
+          'quantity', 'buyPriceIdr', 'folderId', 'binder', 'notes',
+          'addedAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == itemId
+        && isValidId(data.ownerId) && data.ownerId == uid && (data.ownerId == request.auth.uid || isAdmin())
+        && data.variantId is string && data.variantId.size() >= 1 && data.variantId.size() <= 80
+        && isValidEdition(data.edition)
+        && isValidCondition(data.condition)
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
+        && (data.buyPriceIdr is int || data.buyPriceIdr is float) && data.buyPriceIdr >= 0 && data.buyPriceIdr <= 10000000000
+        && isValidId(data.folderId)
+        && data.binder is string && data.binder.size() >= 1 && data.binder.size() <= 60
+        && data.notes is string && data.notes.size() <= 300
+        && data.addedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWishlistItem(data, uid, wishlistId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'variantId', 'folderId', 'edition', 'quantity',
+          'targetPriceIdr', 'notes', 'addedAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'variantId', 'folderId', 'edition', 'quantity',
+          'targetPriceIdr', 'notes', 'addedAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == wishlistId
+        && isValidId(data.ownerId) && data.ownerId == uid && (data.ownerId == request.auth.uid || isAdmin())
+        && data.variantId is string && data.variantId.size() >= 1 && data.variantId.size() <= 80
+        && isValidId(data.folderId)
+        && isValidEdition(data.edition)
+        && data.quantity is int && data.quantity >= 1 && data.quantity <= 50
+        && (data.targetPriceIdr == null || ((data.targetPriceIdr is int || data.targetPriceIdr is float) && data.targetPriceIdr >= 0 && data.targetPriceIdr <= 10000000000))
+        && data.notes is string && data.notes.size() <= 300
+        && data.addedAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGuestAccount(data, guestId) {
+      return data.keys().hasAll([
+          'guestId', 'guestKeyHash', 'displayName', 'preferredLang',
+          'jpRate', 'usRate', 'folders', 'portfolio', 'wishlist',
+          'createdAt', 'updatedAt', 'lastActiveAt'
+        ])
+        && data.keys().hasOnly([
+          'guestId', 'guestKeyHash', 'guestKeyProof', 'displayName', 'preferredLang',
+          'jpRate', 'usRate', 'folders', 'portfolio', 'wishlist',
+          'createdAt', 'updatedAt', 'lastActiveAt'
+        ])
+        && isGuestOwnerId(data.guestId) && data.guestId == guestId
+        && isValidHandleKey(data.guestKeyHash)
+        && (!('guestKeyProof' in data) || (data.guestKeyProof is string && data.guestKeyProof.size() >= 16 && data.guestKeyProof.size() <= 64))
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60
+        && data.preferredLang is string && data.preferredLang.size() == 2 && (data.preferredLang == 'jp' || data.preferredLang == 'en')
+        && (data.jpRate is int || data.jpRate is float) && data.jpRate >= 1 && data.jpRate <= 10000
+        && (data.usRate is int || data.usRate is float) && data.usRate >= 100 && data.usRate <= 200000
+        && data.folders is list && data.folders.size() <= 50 && (data.folders.size() == 0 || data.folders[0] is map)
+        && data.portfolio is list && data.portfolio.size() <= 500 && (data.portfolio.size() == 0 || data.portfolio[0] is map)
+        && data.wishlist is list && data.wishlist.size() <= 300 && (data.wishlist.size() == 0 || data.wishlist[0] is map)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastActiveAt is timestamp;
+    }
+
+    function isValidDeletedAccountArchive(data, archiveId) {
+      return data.keys().hasAll([
+          'archiveId', 'accountType', 'originalId', 'displayName',
+          'email', 'photoUrl', 'role', 'profileData',
+          'folders', 'portfolio', 'wishlist', 'tradeListings',
+          'deletedAt', 'deletedByUid', 'deletedByEmail', 'reason'
+        ])
+        && data.keys().hasOnly([
+          'archiveId', 'accountType', 'originalId', 'displayName',
+          'email', 'photoUrl', 'role', 'profileData',
+          'folders', 'portfolio', 'wishlist', 'tradeListings',
+          'deletedAt', 'deletedByUid', 'deletedByEmail', 'reason'
+        ])
+        && isValidId(data.archiveId) && data.archiveId == archiveId
+        && data.accountType is string && data.accountType.size() >= 4 && data.accountType.size() <= 5 && (data.accountType == 'user' || data.accountType == 'guest')
+        && isValidId(data.originalId)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
+        && data.email is string && data.email.size() <= 120
+        && data.photoUrl is string && data.photoUrl.size() <= 500
+        && data.role is string && data.role.size() >= 4 && data.role.size() <= 5 && (data.role == 'user' || data.role == 'admin' || data.role == 'guest')
+        && data.profileData is map
+        && data.folders is list && data.folders.size() <= 100 && (data.folders.size() == 0 || data.folders[0] is map)
+        && data.portfolio is list && data.portfolio.size() <= 600 && (data.portfolio.size() == 0 || data.portfolio[0] is map)
+        && data.wishlist is list && data.wishlist.size() <= 400 && (data.wishlist.size() == 0 || data.wishlist[0] is map)
+        && data.tradeListings is list && data.tradeListings.size() <= 60 && (data.tradeListings.size() == 0 || data.tradeListings[0] is map)
+        && data.deletedAt is timestamp
+        && isValidId(data.deletedByUid) && data.deletedByUid == request.auth.uid
+        && data.deletedByEmail is string && data.deletedByEmail.size() <= 120
+        && data.reason is string && data.reason.size() <= 200;
+    }
+
+    function isValidTradeListing(data, listingId) {
+      return data.keys().hasAll([
+          'id', 'ownerId', 'ownerName', 'ownerPhotoUrl', 'type',
+          'title', 'city', 'edition', 'condition',
+          'priceRatePercent', 'items', 'notes', 'status',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'ownerRole', 'ownerName', 'ownerPhotoUrl', 'guestKeyHash', 'guestKeyProof',
+          'type', 'title', 'city', 'rekber', 'paymentMethods',
+          'codMeetupLocation', 'codPaymentOption', 'deliveryService', 'deliveryPaymentOption',
+          'paymentOtherText', 'contactMethod', 'contactValue',
+          'edition', 'condition', 'priceRatePercent', 'lockedJpRate', 'lockedUsRate',
+          'items', 'wantItems',
+          'notes', 'status', 'listingExpiresAt', 'closedAt', 'expiresAt',
+          'interestCount', 'lastInterestActorId',
+          'createdAt', 'updatedAt'
+        ])
+        && isValidId(data.id) && data.id == listingId
+        && isValidId(data.ownerId)
+        && (!('ownerRole' in data) || (data.ownerRole is string && data.ownerRole.size() >= 4 && data.ownerRole.size() <= 5 && (data.ownerRole == 'admin' || data.ownerRole == 'user' || data.ownerRole == 'guest')))
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 60
+        && data.ownerPhotoUrl is string && data.ownerPhotoUrl.size() <= 500
+        && (!('guestKeyHash' in data) || (data.guestKeyHash is string && data.guestKeyHash.size() == 64 && data.guestKeyHash.matches('^[0-9a-f]{64}$')))
+        && (!('guestKeyProof' in data) || (data.guestKeyProof is string && data.guestKeyProof.size() >= 16 && data.guestKeyProof.size() <= 64))
+        && data.type is string && data.type.size() >= 3 && data.type.size() <= 8 && (data.type == 'WTS' || data.type == 'WTB' || data.type == 'WTT' || data.type == 'GIVEAWAY')
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 120
+        && data.city is string && data.city.size() >= 1 && data.city.size() <= 60
+        && (!('rekber' in data) || data.rekber is bool)
+        && (
+          !('paymentMethods' in data) || (
+            data.paymentMethods is list
+            && data.paymentMethods.size() >= 1
+            && data.paymentMethods.size() <= 3
+            && data.paymentMethods.hasOnly(['COD', 'Delivery', 'Others'])
+          )
+        )
+        && (!('codMeetupLocation' in data) || (data.codMeetupLocation is string && data.codMeetupLocation.size() <= 120))
+        && (!('codPaymentOption' in data) || (data.codPaymentOption is string && data.codPaymentOption.size() <= 120))
+        && (!('deliveryService' in data) || (data.deliveryService is string && data.deliveryService.size() <= 120))
+        && (!('deliveryPaymentOption' in data) || (data.deliveryPaymentOption is string && data.deliveryPaymentOption.size() <= 120))
+        && (!('paymentOtherText' in data) || (data.paymentOtherText is string && data.paymentOtherText.size() <= 120))
+        && (!('contactMethod' in data) || (data.contactMethod is string && data.contactMethod.size() >= 6 && data.contactMethod.size() <= 8 && (data.contactMethod == 'Discord' || data.contactMethod == 'Twitter' || data.contactMethod == 'WhatsApp' || data.contactMethod == 'Facebook' || data.contactMethod == 'Others')))
+        && (!('contactValue' in data) || (data.contactValue is string && data.contactValue.size() >= 1 && data.contactValue.size() <= 120))
+        && isValidEdition(data.edition)
+        && isValidCondition(data.condition)
+        && (data.priceRatePercent is int || data.priceRatePercent is float) && data.priceRatePercent >= 0 && data.priceRatePercent <= 1000
+        && (!('lockedJpRate' in data) || data.lockedJpRate == null || ((data.lockedJpRate is int || data.lockedJpRate is float) && data.lockedJpRate >= 1 && data.lockedJpRate <= 10000))
+        && (!('lockedUsRate' in data) || data.lockedUsRate == null || ((data.lockedUsRate is int || data.lockedUsRate is float) && data.lockedUsRate >= 100 && data.lockedUsRate <= 200000))
+        && data.items is list && data.items.size() >= 1 && data.items.size() <= 30
+        && data.items[0] is map
+        && data.items[0].keys().hasAll(['variantId', 'quantity'])
+        && data.items[0].keys().hasOnly(['variantId', 'quantity', 'customUnitIdr'])
+        && data.items[0].variantId is string && data.items[0].variantId.size() >= 1 && data.items[0].variantId.size() <= 80
+        && data.items[0].quantity is int && data.items[0].quantity >= 1 && data.items[0].quantity <= 99
+        && (!('customUnitIdr' in data.items[0]) || data.items[0].customUnitIdr == null || ((data.items[0].customUnitIdr is int || data.items[0].customUnitIdr is float) && data.items[0].customUnitIdr >= 0 && data.items[0].customUnitIdr <= 10000000000))
+        && (
+          !('wantItems' in data) || (
+            data.wantItems is list
+            && data.wantItems.size() <= 30
+            && (
+              data.wantItems.size() == 0 || (
+                data.wantItems[0] is map
+                && data.wantItems[0].keys().hasAll(['variantId', 'quantity'])
+                && data.wantItems[0].keys().hasOnly(['variantId', 'quantity', 'customUnitIdr'])
+                && data.wantItems[0].variantId is string && data.wantItems[0].variantId.size() >= 1 && data.wantItems[0].variantId.size() <= 80
+                && data.wantItems[0].quantity is int && data.wantItems[0].quantity >= 1 && data.wantItems[0].quantity <= 99
+                && (!('customUnitIdr' in data.wantItems[0]) || data.wantItems[0].customUnitIdr == null || ((data.wantItems[0].customUnitIdr is int || data.wantItems[0].customUnitIdr is float) && data.wantItems[0].customUnitIdr >= 0 && data.wantItems[0].customUnitIdr <= 10000000000))
+              )
+            )
+          )
+        )
+        && data.notes is string && data.notes.size() <= 500
+        && data.status is string && data.status.size() == 6 && (data.status == 'active' || data.status == 'closed')
+        && (!('listingExpiresAt' in data) || data.listingExpiresAt == null || data.listingExpiresAt is timestamp)
+        && (!('closedAt' in data) || data.closedAt == null || data.closedAt is timestamp)
+        && (!('expiresAt' in data) || data.expiresAt == null || data.expiresAt is timestamp)
+        && (!('interestCount' in data) || (data.interestCount is int && data.interestCount >= 0 && data.interestCount <= 100000))
+        && (!('lastInterestActorId' in data) || isValidId(data.lastInterestActorId))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function hasMandatoryPaymentDetails(data) {
+      return 'paymentMethods' in data
+        && data.paymentMethods is list
+        && data.paymentMethods.size() == 1
+        && (
+          (
+            data.paymentMethods[0] == 'COD'
+            && 'codMeetupLocation' in data && data.codMeetupLocation is string && data.codMeetupLocation.size() >= 1 && data.codMeetupLocation.size() <= 120
+            && 'codPaymentOption' in data && data.codPaymentOption is string && data.codPaymentOption.size() >= 1 && data.codPaymentOption.size() <= 120
+          ) || (
+            data.paymentMethods[0] == 'Delivery'
+            && 'deliveryService' in data && data.deliveryService is string && data.deliveryService.size() >= 1 && data.deliveryService.size() <= 120
+            && 'deliveryPaymentOption' in data && data.deliveryPaymentOption is string && data.deliveryPaymentOption.size() >= 1 && data.deliveryPaymentOption.size() <= 120
+          )
+        );
+    }
+
+    function isValidTradeInterest(data, listingId, actorId) {
+      return data.keys().hasAll(['actorId', 'listingId', 'createdAt'])
+        && data.keys().hasOnly(['actorId', 'listingId', 'createdAt'])
+        && isValidId(data.actorId) && data.actorId == actorId
+        && isValidId(data.listingId) && data.listingId == listingId
+        && data.createdAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. /config/{configId} — User Account Limit & Capacity Controls
+    // =========================================================================
+    match /config/{configId} {
+      allow get: if isValidId(configId) && configId == 'access';
+      allow list: if false;
+
+      allow create: if isAdmin()
+        && isValidId(configId) && configId == 'access'
+        && isValidAccessConfig(incoming())
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(configId) && configId == 'access'
+        && isValidAccessConfig(incoming())
+        && incoming().updatedAt == request.time
+        && (
+          // Tier 1: Admin adjusts user limit, toggles open registration, or syncs measured storage usage
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'maxUsers', 'currentUserCount', 'registrationOpen', 'updatedAt',
+            'storageUsedPercent', 'storageUsedBytes', 'storageMeasuredAt'
+          ])) ||
+          // Tier 2: Atomic registration claim for a brand-new user within capacity (or pre-invited admin)
+          (
+            !hasUserAccount(request.auth.uid)
+            && (
+              isInvitedAdmin() ||
+              (existing().registrationOpen == true && existing().currentUserCount < existing().maxUsers)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentUserCount', 'updatedAt'])
+            && incoming().currentUserCount == existing().currentUserCount + 1
+            && existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+          ) ||
+          // Tier 3: Signed-in user permanently self-deleting their own account atomically decrements currentUserCount
+          (
+            hasUserAccount(request.auth.uid)
+            && !existsAfter(/databases/$(database)/documents/users/$(request.auth.uid))
+            && existing().currentUserCount >= 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['currentUserCount', 'updatedAt'])
+            && incoming().currentUserCount == existing().currentUserCount - 1
+          )
+        );
+
+      allow delete: if false;
+    }
+
+    // =========================================================================
+    // 2. /admins/{uid} — Trusted Admin Markers (Multi-Admin Support)
+    // =========================================================================
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidAdminRecord(incoming(), uid)
+        && incoming().createdAt == request.time
+        && (
+          (isBootstrappedAdmin() && isOwner(uid) && incoming().email == request.auth.token.email) ||
+          (isInvitedAdmin() && isOwner(uid) && incoming().email == request.auth.token.email) ||
+          (
+            isAdmin() && (
+              (hasUserAccount(uid) && get(/databases/$(database)/documents/users/$(uid)).data.email == incoming().email) ||
+              (existsAfter(/databases/$(database)/documents/users/$(uid)) && getAfter(/databases/$(database)/documents/users/$(uid)).data.email == incoming().email)
+            )
+          )
+        );
+
+      allow update: if false;
+
+      // Admins can revoke other promoted admins; promoted admins may also delete their own marker atomically during permanent self-delete
+      allow delete: if isVerifiedUser()
+        && isValidId(uid)
+        && existing().email != 'goldy.emasy@gmail.com'
+        && (
+          (isAdmin() && uid != request.auth.uid) ||
+          (isOwner(uid) && !existsAfter(/databases/$(database)/documents/users/$(uid)))
+        );
+    }
+
+    // =========================================================================
+    // 2a. /adminInvites/{emailKey} — Pre-Authorized Admin Invitations
+    // =========================================================================
+    match /adminInvites/{emailKey} {
+      allow get: if isValidHandleKey(emailKey) && (
+        isAdmin() ||
+        (isVerifiedUser() && request.auth.token.email is string && computeHandleKey(request.auth.token.email) == emailKey)
+      );
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidHandleKey(emailKey)
+        && isValidAdminInvite(incoming(), emailKey)
+        && incoming().createdAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isValidHandleKey(emailKey) && (
+        isAdmin() ||
+        (
+          isVerifiedUser()
+          && request.auth.token.email is string
+          && computeHandleKey(request.auth.token.email) == emailKey
+          && existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid))
+        )
+      );
+    }
+
+    // =========================================================================
+    // 2b. /handles/{handleKey} — Unique Collector Handle Reservations (Non-PII)
+    // =========================================================================
+    match /handles/{handleKey} {
+      // Single-document lookup allows registered users and guests to check availability; listing strictly admin-only
+      allow get: if isValidHandleKey(handleKey);
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidHandleKey(handleKey)
+        && isValidCollectorHandle(incoming(), handleKey)
+        && incoming().updatedAt == request.time
+        && (
+          (
+            incoming().ownerId == request.auth.uid
+            && ((incoming().role == 'admin' && (isAdmin() || isInvitedAdmin())) || (incoming().role == 'user' && !isAdmin() && !isInvitedAdmin()))
+            && (hasUserAccount(request.auth.uid) || existsAfter(/databases/$(database)/documents/users/$(request.auth.uid)))
+          ) ||
+          isAdmin()
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidHandleKey(handleKey)
+        && isValidCollectorHandle(incoming(), handleKey)
+        && incoming().handleKey == existing().handleKey
+        && incoming().ownerId == existing().ownerId
+        && incoming().updatedAt == request.time
+        && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'updatedAt'])) ||
+          (
+            existing().ownerId == request.auth.uid
+            && isInvitedAdmin()
+            && incoming().role == 'admin'
+            && existsAfter(/databases/$(database)/documents/admins/$(request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+          ) ||
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidHandleKey(handleKey)
+        && (existing().ownerId == request.auth.uid || isAdmin());
+    }
+
+    // =========================================================================
+    // 3. /users/{uid} — Private User Profiles (PII Isolated) & Subcollections
+    // =========================================================================
+    match /users/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (isOwner(uid) || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Admin restoring an archived account
+          isAdmin() ||
+          (
+            isOwner(uid)
+            && incoming().email == request.auth.token.email
+            && (
+              ((isBootstrappedAdmin() || isInvitedAdmin()) && incoming().role == 'admin') ||
+              (
+                incoming().role == 'user'
+                && exists(/databases/$(database)/documents/config/access)
+                && get(/databases/$(database)/documents/config/access).data.registrationOpen == true
+                && get(/databases/$(database)/documents/config/access).data.currentUserCount < get(/databases/$(database)/documents/config/access).data.maxUsers
+                && getAfter(/databases/$(database)/documents/config/access).data.currentUserCount == get(/databases/$(database)/documents/config/access).data.currentUserCount + 1
+              )
+            )
+          )
+        );
+
+      allow update: if isVerifiedUser()
+        && isValidId(uid)
+        && isValidUserProfile(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (
+            isAdmin()
+            && (existing().email != 'goldy.emasy@gmail.com' || incoming().role == 'admin')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'handleKey', 'photoUrl', 'role', 'jpRate', 'usRate',
+              'valuationMode', 'preferredLang', 'theme', 'updatedAt', 'lastActiveAt'
+            ])
+          ) ||
+          (
+            isOwner(uid)
+            && isInvitedAdmin()
+            && incoming().role == 'admin'
+            && existsAfter(/databases/$(database)/documents/admins/$(uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'updatedAt'])
+          ) ||
+          (
+            isOwner(uid)
+            && incoming().role == existing().role
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'displayName', 'handleKey', 'photoUrl', 'jpRate', 'usRate',
+              'valuationMode', 'preferredLang', 'theme', 'updatedAt', 'lastActiveAt'
+            ])
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['displayName']) ||
+              !exists(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().displayName))) ||
+              get(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().displayName))).data.ownerId == uid
+            )
+          )
+        );
+
+      // Admins or the account owner themselves may permanently delete an account (except the bootstrap owner admin)
+      allow delete: if isVerifiedUser()
+        && isValidId(uid)
+        && existing().email != 'goldy.emasy@gmail.com'
+        && (isAdmin() || isOwner(uid));
+
+      // -----------------------------------------------------------------------
+      // 3a. /users/{uid}/folders/{folderId}
+      // -----------------------------------------------------------------------
+      match /folders/{folderId} {
+        allow get: if isVerifiedUser() && isValidId(uid) && isValidId(folderId) && ((isOwner(uid) && hasUserAccount(uid)) || isAdmin());
+        allow list: if isVerifiedUser() && isValidId(uid) && ((isOwner(uid) && resource.data.ownerId == request.auth.uid && hasUserAccount(uid)) || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(uid) && isValidId(folderId)
+          && (isOwner(uid) || isAdmin())
+          && isValidPortfolioFolder(incoming(), uid, folderId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasUserAccount(uid) || existsAfter(/databases/$(database)/documents/users/$(uid)));
+
+        allow update: if isVerifiedUser()
+          && isValidId(uid) && isValidId(folderId) && isOwner(uid)
+          && isValidPortfolioFolder(incoming(), uid, folderId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().isDefault == existing().isDefault
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isPile', 'updatedAt'])
+          && hasUserAccount(uid);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(uid) && isValidId(folderId)
+          && (
+            (isOwner(uid) && hasUserAccount(uid) && (existing().isDefault == false || !existsAfter(/databases/$(database)/documents/users/$(uid)))) ||
+            isAdmin()
+          );
+      }
+
+      // -----------------------------------------------------------------------
+      // 3b. /users/{uid}/portfolio/{itemId}
+      // -----------------------------------------------------------------------
+      match /portfolio/{itemId} {
+        allow get: if isVerifiedUser() && isValidId(uid) && isValidId(itemId) && ((isOwner(uid) && hasUserAccount(uid)) || isAdmin());
+        allow list: if isVerifiedUser() && isValidId(uid) && ((isOwner(uid) && resource.data.ownerId == request.auth.uid && hasUserAccount(uid)) || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(uid) && isValidId(itemId)
+          && (isOwner(uid) || isAdmin())
+          && isValidPortfolioItem(incoming(), uid, itemId)
+          && incoming().addedAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasUserAccount(uid) || existsAfter(/databases/$(database)/documents/users/$(uid)))
+          && (
+            exists(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId)) ||
+            existsAfter(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId))
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(uid) && isValidId(itemId) && isOwner(uid)
+          && isValidPortfolioItem(incoming(), uid, itemId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().variantId == existing().variantId
+          && incoming().addedAt == existing().addedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'edition', 'condition', 'quantity', 'buyPriceIdr',
+            'folderId', 'binder', 'notes', 'updatedAt'
+          ])
+          && hasUserAccount(uid)
+          && exists(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId));
+
+        allow delete: if isVerifiedUser()
+          && isValidId(uid) && isValidId(itemId)
+          && ((isOwner(uid) && hasUserAccount(uid)) || isAdmin());
+      }
+
+      // -----------------------------------------------------------------------
+      // 3c. /users/{uid}/wishlist/{wishlistId}
+      // -----------------------------------------------------------------------
+      match /wishlist/{wishlistId} {
+        allow get: if isVerifiedUser() && isValidId(uid) && isValidId(wishlistId) && ((isOwner(uid) && hasUserAccount(uid)) || isAdmin());
+        allow list: if isVerifiedUser() && isValidId(uid) && ((isOwner(uid) && resource.data.ownerId == request.auth.uid && hasUserAccount(uid)) || isAdmin());
+
+        allow create: if isVerifiedUser()
+          && isValidId(uid) && isValidId(wishlistId)
+          && (isOwner(uid) || isAdmin())
+          && isValidWishlistItem(incoming(), uid, wishlistId)
+          && incoming().addedAt == request.time
+          && incoming().updatedAt == request.time
+          && (hasUserAccount(uid) || existsAfter(/databases/$(database)/documents/users/$(uid)))
+          && (
+            exists(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId)) ||
+            existsAfter(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId))
+          );
+
+        allow update: if isVerifiedUser()
+          && isValidId(uid) && isValidId(wishlistId) && isOwner(uid)
+          && isValidWishlistItem(incoming(), uid, wishlistId)
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().variantId == existing().variantId
+          && incoming().addedAt == existing().addedAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'folderId', 'edition', 'quantity', 'targetPriceIdr', 'notes', 'updatedAt'
+          ])
+          && hasUserAccount(uid)
+          && exists(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId));
+
+        allow delete: if isVerifiedUser()
+          && isValidId(uid) && isValidId(wishlistId)
+          && ((isOwner(uid) && hasUserAccount(uid)) || isAdmin());
+      }
+    }
+
+    // =========================================================================
+    // 3d. /guestAccounts/{guestId} — Guest Snapshots (Admin Readable / Guest Key-Proof Writable)
+    // =========================================================================
+    match /guestAccounts/{guestId} {
+      allow get: if isAdmin() && isGuestOwnerId(guestId);
+      allow list: if isAdmin();
+
+      allow create: if isGuestOwnerId(guestId)
+        && isValidGuestAccount(incoming(), guestId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastActiveAt == request.time
+        && (isAdmin() || !('guestKeyProof' in incoming()));
+
+      allow update: if isGuestOwnerId(guestId)
+        && isValidGuestAccount(incoming(), guestId)
+        && incoming().guestId == existing().guestId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().lastActiveAt == request.time
+        && (
+          isAdmin() ||
+          (
+            incoming().guestKeyHash == existing().guestKeyHash
+            && (
+              (
+                'guestKeyProof' in incoming()
+                && hashing.sha256(incoming().guestKeyProof).toHexString().lower() == existing().guestKeyHash
+              ) ||
+              hasValidGuestBatchProof(guestId, existing().guestKeyHash)
+            )
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'guestKeyProof', 'displayName', 'preferredLang',
+              'jpRate', 'usRate', 'folders', 'portfolio', 'wishlist',
+              'updatedAt', 'lastActiveAt'
+            ])
+          )
+        );
+
+      allow delete: if isGuestOwnerId(guestId) && (
+        isAdmin() ||
+        hasValidGuestBatchProof(guestId, existing().guestKeyHash)
+      );
+    }
+
+    // =========================================================================
+    // 3d-ii. /guestAuthProofs/{guestId} — Write-Only Ownership Proofs (Zero Public Reads)
+    // =========================================================================
+    match /guestAuthProofs/{guestId} {
+      allow get, list: if false;
+
+      allow create, update: if isGuestOwnerId(guestId)
+        && isValidGuestAuthProof(incoming(), guestId)
+        && incoming().issuedAt == request.time;
+
+      allow delete: if isAdmin() && isGuestOwnerId(guestId);
+    }
+
+    // =========================================================================
+    // 3e. /deletedAccounts/{archiveId} — Admin-Only Restorable Account Archives
+    // =========================================================================
+    match /deletedAccounts/{archiveId} {
+      allow get: if isAdmin() && isValidId(archiveId);
+      allow list: if isAdmin();
+
+      allow create: if isAdmin()
+        && isValidId(archiveId)
+        && isValidDeletedAccountArchive(incoming(), archiveId)
+        && incoming().deletedAt == request.time;
+
+      allow update: if false;
+
+      allow delete: if isAdmin() && isValidId(archiveId);
+    }
+
+    // =========================================================================
+    // 4. /tradeListings/{listingId} — Shared Multi-Account + Guest WTS/WTB/WTT Board
+    // =========================================================================
+    match /tradeListings/{listingId} {
+      allow get: if isValidId(listingId) && (
+        existing().status == 'active' ||
+        (isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin()))
+      );
+
+      allow list: if resource.data.status == 'active' ||
+        (isVerifiedUser() && (resource.data.ownerId == request.auth.uid || isAdmin()));
+
+      allow create: if isValidId(listingId)
+        && isValidTradeListing(incoming(), listingId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (
+          // Admin restoring an archived listing
+          isAdmin() ||
+          (
+            hasMandatoryPaymentDetails(incoming())
+            && 'contactMethod' in incoming()
+            && 'contactValue' in incoming()
+            && 'listingExpiresAt' in incoming()
+            && incoming().listingExpiresAt is timestamp
+            && incoming().listingExpiresAt > request.time
+            && (!('interestCount' in incoming()) || incoming().interestCount == 0)
+            && !('lastInterestActorId' in incoming())
+            && incoming().status == 'active'
+            && (
+              // Verified registered account posting publicly
+              (
+                isVerifiedUser()
+                && incoming().ownerId == request.auth.uid
+                && 'ownerRole' in incoming()
+                && ((incoming().ownerRole == 'admin' && isAdmin()) || (incoming().ownerRole == 'user' && !isAdmin()))
+                && !('guestKeyHash' in incoming())
+                && !('guestKeyProof' in incoming())
+                && hasUserAccount(request.auth.uid)
+                && (
+                  !exists(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().ownerName))) ||
+                  get(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().ownerName))).data.ownerId == request.auth.uid
+                )
+              ) ||
+              // Portable / Guest collector posting publicly (cryptographically bound to guestKeyHash; cannot impersonate registered/admin handles)
+              (
+                (!isSignedIn() || (isVerifiedUser() && !hasUserAccount(request.auth.uid)))
+                && isGuestOwnerId(incoming().ownerId)
+                && 'ownerRole' in incoming()
+                && incoming().ownerRole == 'guest'
+                && incoming().ownerPhotoUrl == ''
+                && 'guestKeyHash' in incoming()
+                && isValidHandleKey(incoming().guestKeyHash)
+                && !('guestKeyProof' in incoming())
+                && !exists(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().ownerName)))
+              )
+            )
+          )
+        );
+
+      allow update: if isValidId(listingId)
+        && isValidTradeListing(incoming(), listingId)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (!('guestKeyHash' in existing()) || ('guestKeyHash' in incoming() && incoming().guestKeyHash == existing().guestKeyHash))
+        && !('guestKeyProof' in incoming())
+        && (
+          !incoming().diff(existing()).affectedKeys().hasAny(['paymentMethods', 'codMeetupLocation', 'codPaymentOption', 'deliveryService', 'deliveryPaymentOption']) ||
+          hasMandatoryPaymentDetails(incoming())
+        )
+        && (
+          // Tier 1: Admin can edit, close, or update any listing (including guest listings)
+          (
+            isVerifiedUser()
+            && isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'ownerRole', 'ownerName', 'title', 'city', 'paymentMethods',
+              'codMeetupLocation', 'codPaymentOption', 'deliveryService', 'deliveryPaymentOption',
+              'contactMethod', 'contactValue',
+              'edition', 'condition', 'priceRatePercent', 'lockedJpRate', 'lockedUsRate',
+              'items', 'wantItems',
+              'notes', 'listingExpiresAt', 'status', 'closedAt', 'expiresAt', 'updatedAt'
+            ])
+          ) ||
+          // Tier 2a: Signed-in creator marks their active listing closed (3-month retention before DB deletion)
+          (
+            isVerifiedUser()
+            && existing().ownerId == request.auth.uid
+            && existing().status == 'active'
+            && incoming().status == 'closed'
+            && incoming().closedAt == request.time
+            && incoming().expiresAt is timestamp
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'closedAt', 'expiresAt', 'updatedAt'])
+          ) ||
+          // Tier 2b: Signed-in creator edits their own active listing
+          (
+            isVerifiedUser()
+            && existing().ownerId == request.auth.uid
+            && existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'ownerName', 'title', 'city', 'paymentMethods',
+              'codMeetupLocation', 'codPaymentOption', 'deliveryService', 'deliveryPaymentOption',
+              'contactMethod', 'contactValue',
+              'edition', 'condition', 'priceRatePercent', 'lockedJpRate', 'lockedUsRate',
+              'items', 'wantItems',
+              'notes', 'listingExpiresAt', 'updatedAt'
+            ])
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['ownerName']) ||
+              !exists(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().ownerName))) ||
+              get(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().ownerName))).data.ownerId == request.auth.uid
+            )
+          ) ||
+          // Tier 2c: Portable / Local account owner marks their own active listing closed via atomic write-only key proof
+          (
+            isGuestOwnerId(existing().ownerId)
+            && 'guestKeyHash' in existing()
+            && existing().status == 'active'
+            && incoming().status == 'closed'
+            && incoming().closedAt == request.time
+            && incoming().expiresAt is timestamp
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'closedAt', 'expiresAt', 'updatedAt'])
+            && hasValidGuestBatchProof(existing().ownerId, existing().guestKeyHash)
+          ) ||
+          // Tier 2d: Portable / Local account owner edits their own active listing via atomic write-only key proof
+          (
+            isGuestOwnerId(existing().ownerId)
+            && 'guestKeyHash' in existing()
+            && existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'type', 'ownerName', 'title', 'city', 'paymentMethods',
+              'codMeetupLocation', 'codPaymentOption', 'deliveryService', 'deliveryPaymentOption',
+              'contactMethod', 'contactValue',
+              'edition', 'condition', 'priceRatePercent', 'lockedJpRate', 'lockedUsRate',
+              'items', 'wantItems',
+              'notes', 'listingExpiresAt', 'updatedAt'
+            ])
+            && (
+              !incoming().diff(existing()).affectedKeys().hasAny(['ownerName']) ||
+              !exists(/databases/$(database)/documents/handles/$(computeHandleKey(incoming().ownerName)))
+            )
+            && hasValidGuestBatchProof(existing().ownerId, existing().guestKeyHash)
+          ) ||
+          // Tier 3: Any verified collector or guest toggles Show Interest atomically with /interests/{actorId}
+          (
+            existing().status == 'active'
+            && incoming().status == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['interestCount', 'lastInterestActorId', 'updatedAt'])
+            && 'interestCount' in incoming()
+            && 'lastInterestActorId' in incoming()
+            && (
+              (isVerifiedUser() && incoming().lastInterestActorId == request.auth.uid && existing().ownerId != request.auth.uid) ||
+              (!isSignedIn() && isGuestOwnerId(incoming().lastInterestActorId) && existing().ownerId != incoming().lastInterestActorId)
+            )
+            && (
+              (
+                ((!('interestCount' in existing()) && incoming().interestCount == 1) || ('interestCount' in existing() && incoming().interestCount == existing().interestCount + 1))
+                && !exists(/databases/$(database)/documents/tradeListings/$(listingId)/interests/$(incoming().lastInterestActorId))
+                && existsAfter(/databases/$(database)/documents/tradeListings/$(listingId)/interests/$(incoming().lastInterestActorId))
+              ) || (
+                'interestCount' in existing()
+                && existing().interestCount >= 1
+                && incoming().interestCount == existing().interestCount - 1
+                && exists(/databases/$(database)/documents/tradeListings/$(listingId)/interests/$(incoming().lastInterestActorId))
+                && !existsAfter(/databases/$(database)/documents/tradeListings/$(listingId)/interests/$(incoming().lastInterestActorId))
+              )
+            )
+          )
+        );
+
+      // Signed-in creators, portable local account owners (with atomic key proof), and Admins may delete listings
+      allow delete: if isValidId(listingId) && (
+        (isVerifiedUser() && (existing().ownerId == request.auth.uid || isAdmin())) ||
+        (isGuestOwnerId(existing().ownerId) && 'guestKeyHash' in existing() && hasValidGuestBatchProof(existing().ownerId, existing().guestKeyHash))
+      );
+
+      // -----------------------------------------------------------------------
+      // 4a. /tradeListings/{listingId}/interests/{actorId} — Atomic Interest Markers
+      // -----------------------------------------------------------------------
+      match /interests/{actorId} {
+        allow get: if isValidId(listingId) && isValidId(actorId) && (
+          (isVerifiedUser() && actorId == request.auth.uid) ||
+          (!isSignedIn() && isGuestOwnerId(actorId)) ||
+          isAdmin()
+        );
+        allow list: if false;
+
+        allow create: if isValidId(listingId)
+          && isValidId(actorId)
+          && isValidTradeInterest(incoming(), listingId, actorId)
+          && incoming().createdAt == request.time
+          && (
+            (isVerifiedUser() && actorId == request.auth.uid) ||
+            (!isSignedIn() && isGuestOwnerId(actorId))
+          )
+          && exists(/databases/$(database)/documents/tradeListings/$(listingId))
+          && get(/databases/$(database)/documents/tradeListings/$(listingId)).data.status == 'active'
+          && get(/databases/$(database)/documents/tradeListings/$(listingId)).data.ownerId != actorId
+          && getAfter(/databases/$(database)/documents/tradeListings/$(listingId)).data.lastInterestActorId == actorId
+          && (
+            (!('interestCount' in get(/databases/$(database)/documents/tradeListings/$(listingId)).data) && getAfter(/databases/$(database)/documents/tradeListings/$(listingId)).data.interestCount == 1) ||
+            ('interestCount' in get(/databases/$(database)/documents/tradeListings/$(listingId)).data && getAfter(/databases/$(database)/documents/tradeListings/$(listingId)).data.interestCount == get(/databases/$(database)/documents/tradeListings/$(listingId)).data.interestCount + 1)
+          );
+
+        allow update: if false;
+
+        allow delete: if isValidId(listingId)
+          && isValidId(actorId)
+          && (
+            (isVerifiedUser() && actorId == request.auth.uid) ||
+            (!isSignedIn() && isGuestOwnerId(actorId)) ||
+            isAdmin()
+          )
+          && (
+            isAdmin() || (
+              exists(/databases/$(database)/documents/tradeListings/$(listingId))
+              && get(/databases/$(database)/documents/tradeListings/$(listingId)).data.status == 'active'
+              && 'interestCount' in get(/databases/$(database)/documents/tradeListings/$(listingId)).data
+              && get(/databases/$(database)/documents/tradeListings/$(listingId)).data.interestCount >= 1
+              && getAfter(/databases/$(database)/documents/tradeListings/$(listingId)).data.lastInterestActorId == actorId
+              && getAfter(/databases/$(database)/documents/tradeListings/$(listingId)).data.interestCount == get(/databases/$(database)/documents/tradeListings/$(listingId)).data.interestCount - 1
+            )
+          );
+      }
+    }
+  }
+}

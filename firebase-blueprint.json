@@ -1,0 +1,867 @@
+{
+  "entities": {
+    "AccessConfig": {
+      "title": "AccessConfig",
+      "description": "Global application capacity and user registration limits protecting the free Spark tier.",
+      "type": "object",
+      "properties": {
+        "maxUsers": {
+          "type": "integer",
+          "description": "Maximum allowed registered user accounts (1 to 10000)."
+        },
+        "currentUserCount": {
+          "type": "integer",
+          "description": "Current number of registered user accounts."
+        },
+        "registrationOpen": {
+          "type": "boolean",
+          "description": "Whether new user registrations are currently open."
+        },
+        "storageUsedPercent": {
+          "type": "number",
+          "description": "Latest measured Firestore storage utilization percentage (0 to 100) synced by admin for 95% capacity warnings."
+        },
+        "storageUsedBytes": {
+          "type": "number",
+          "description": "Latest measured Firestore storage bytes used (0 to 2000000000) synced by admin."
+        },
+        "storageMeasuredAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last storage usage measurement synced by admin."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last update."
+        }
+      },
+      "required": ["maxUsers", "currentUserCount", "registrationOpen", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Trusted admin marker document keyed by Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "email", "createdAt"]
+    },
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account profile containing PII (email) and collection rate preferences. Owner-only and admin readable.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "handleKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Normalized SHA-256 lookup key referencing /handles/{handleKey} to enforce unique collector handles."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "jpRate": {
+          "type": "number",
+          "description": "JPY to IDR conversion multiplier (1 to 10000)."
+        },
+        "usRate": {
+          "type": "number",
+          "description": "USD to IDR conversion multiplier (100 to 200000)."
+        },
+        "valuationMode": {
+          "type": "string",
+          "enum": ["jp_first", "us_first", "lowest", "highest"]
+        },
+        "preferredLang": {
+          "type": "string",
+          "enum": ["jp", "en"]
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["dark", "light"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last active sign-in/session timestamp used to delete dormant account slots after 365 days."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "photoUrl",
+        "role",
+        "jpRate",
+        "usRate",
+        "valuationMode",
+        "preferredLang",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PortfolioFolder": {
+      "title": "PortfolioFolder",
+      "description": "A user's portfolio folder supporting Deck Mode (Oshi/Holomem/Support/Cheer) or Pile of Cards mode.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "isPile": {
+          "type": "boolean"
+        },
+        "isDefault": {
+          "type": "boolean"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["id", "ownerId", "name", "isPile", "isDefault", "createdAt", "updatedAt"]
+    },
+    "PortfolioItem": {
+      "title": "PortfolioItem",
+      "description": "Owned Hololive OCG card variant entry inside a user's portfolio folder.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "variantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "edition": {
+          "type": "string",
+          "enum": ["JP", "EN"]
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Raw NM", "Raw LP", "PSA 10", "PSA 9", "BGS 9.5", "CGC 10"]
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "buyPriceIdr": {
+          "type": "number"
+        },
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "binder": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "variantId",
+        "edition",
+        "condition",
+        "quantity",
+        "buyPriceIdr",
+        "folderId",
+        "binder",
+        "notes",
+        "addedAt",
+        "updatedAt"
+      ]
+    },
+    "WishlistItem": {
+      "title": "WishlistItem",
+      "description": "Per-folder wishlisted Hololive OCG card variant with independent copy count, edition, and target price.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "variantId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "folderId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "edition": {
+          "type": "string",
+          "enum": ["JP", "EN"]
+        },
+        "quantity": {
+          "type": "integer"
+        },
+        "targetPriceIdr": {
+          "type": "number"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "addedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "variantId",
+        "folderId",
+        "edition",
+        "quantity",
+        "targetPriceIdr",
+        "notes",
+        "addedAt",
+        "updatedAt"
+      ]
+    },
+    "TradeListing": {
+      "title": "TradeListing",
+      "description": "Public community WTS/WTB/WTT trade lot posted by either a registered account or a guest collector with cryptographic ownership proof.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerRole": {
+          "type": "string",
+          "enum": ["admin", "user", "guest"],
+          "description": "Account tier badge of the listing creator (admin, signed-in user, or guest)."
+        },
+        "ownerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ownerPhotoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "guestKeyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$",
+          "description": "Optional lowercase hex SHA-256 digest of a client-held random secret used to verify guest ownership when closing a guest listing."
+        },
+        "guestKeyProof": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64,
+          "description": "One-time client secret submitted when a guest transitions their own active listing to closed."
+        },
+        "type": {
+          "type": "string",
+          "enum": ["WTS", "WTB", "WTT", "GIVEAWAY"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "city": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "paymentMethods": {
+          "type": "array",
+          "description": "Single selected fulfillment/payment option (length 1 on new listings): COD or Delivery."
+        },
+        "codMeetupLocation": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Meetup location when COD is selected."
+        },
+        "codPaymentOption": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Payment option accepted for COD meetup (e.g. Cash, QRIS, Bank Transfer)."
+        },
+        "deliveryService": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Courier or delivery service when Delivery is selected (e.g. JNE, J&T, Paxel, GoSend)."
+        },
+        "deliveryPaymentOption": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Payment option accepted for Delivery (e.g. Bank Transfer, QRIS, Marketplace checkout)."
+        },
+        "contactMethod": {
+          "type": "string",
+          "enum": ["Discord", "Twitter", "WhatsApp", "Facebook", "Others"],
+          "description": "Mandatory contact platform for buyers/traders to reach the poster."
+        },
+        "contactValue": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120,
+          "description": "Mandatory contact handle, phone number, or profile link."
+        },
+        "edition": {
+          "type": "string",
+          "enum": ["JP", "EN"]
+        },
+        "condition": {
+          "type": "string",
+          "enum": ["Raw NM", "Raw LP", "PSA 10", "PSA 9", "BGS 9.5", "CGC 10"]
+        },
+        "priceRatePercent": {
+          "type": "number",
+          "description": "Pricing percentage of market (0 to 1000) synced with custom IDR pricing."
+        },
+        "lockedJpRate": {
+          "type": "number",
+          "description": "Snapshot of JPY-to-IDR rate when listing was published."
+        },
+        "lockedUsRate": {
+          "type": "number",
+          "description": "Snapshot of USD-to-IDR rate when listing was published."
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list (1 to 30) of trade lot card entries with locked customUnitIdr pricing."
+        },
+        "wantItems": {
+          "type": "array",
+          "description": "Optional bounded list (0 to 30) of target card entries to trade into (for WTT)."
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "closed"]
+        },
+        "listingExpiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Adjustable active listing expiry timestamp (default 1 month / 30 days). Listing closes once reached."
+        },
+        "closedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the listing closed or expired."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "3-month (90-day) retention expiry timestamp after closing for permanent deletion from Firebase."
+        },
+        "interestCount": {
+          "type": "integer",
+          "description": "Number of collectors who have marked interest on this listing (0 to 100000)."
+        },
+        "lastInterestActorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Actor ID of the most recent interest toggle, used to verify atomic subcollection sync."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "ownerName",
+        "ownerPhotoUrl",
+        "type",
+        "title",
+        "city",
+        "paymentMethods",
+        "edition",
+        "condition",
+        "priceRatePercent",
+        "items",
+        "notes",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CollectorHandle": {
+      "title": "CollectorHandle",
+      "description": "Public non-PII handle reservation keyed by lowercase SHA-256 hex digest of the normalized collector handle to guarantee unique signed-in/admin handles and block guest impersonation.",
+      "type": "object",
+      "properties": {
+        "handleKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"]
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["handleKey", "displayName", "ownerId", "role", "updatedAt"]
+    },
+    "TradeInterest": {
+      "title": "TradeInterest",
+      "description": "Per-collector interest marker subdocument under a trade listing ensuring one vote per user or guest.",
+      "type": "object",
+      "properties": {
+        "actorId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "listingId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["actorId", "listingId", "createdAt"]
+    },
+    "GuestAccount": {
+      "title": "GuestAccount",
+      "description": "Snapshot of a guest collector's local portfolio, wishlist, folders, and trade metadata synced for admin oversight, export, deletion, and restoration.",
+      "type": "object",
+      "properties": {
+        "guestId": {
+          "type": "string",
+          "minLength": 18,
+          "maxLength": 64,
+          "pattern": "^guest_[a-zA-Z0-9_\\-]{12,58}$"
+        },
+        "guestKeyHash": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "guestKeyProof": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "preferredLang": {
+          "type": "string",
+          "enum": ["jp", "en"]
+        },
+        "jpRate": {
+          "type": "number"
+        },
+        "usRate": {
+          "type": "number"
+        },
+        "folders": {
+          "type": "array",
+          "description": "Bounded list (0 to 50) of guest folder definitions."
+        },
+        "portfolio": {
+          "type": "array",
+          "description": "Bounded list (0 to 500) of guest portfolio items."
+        },
+        "wishlist": {
+          "type": "array",
+          "description": "Bounded list (0 to 300) of guest wishlist items."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "lastActiveAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "guestId",
+        "guestKeyHash",
+        "displayName",
+        "preferredLang",
+        "jpRate",
+        "usRate",
+        "folders",
+        "portfolio",
+        "wishlist",
+        "createdAt",
+        "updatedAt",
+        "lastActiveAt"
+      ]
+    },
+    "DeletedAccountArchive": {
+      "title": "DeletedAccountArchive",
+      "description": "Admin-only restorable archive created when a registered user or guest account is deleted from the Admin Dashboard.",
+      "type": "object",
+      "properties": {
+        "archiveId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "accountType": {
+          "type": "string",
+          "enum": ["user", "guest"]
+        },
+        "originalId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "email": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "photoUrl": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin", "guest"]
+        },
+        "profileData": {
+          "type": "object",
+          "description": "Original profile settings map (rates, theme, lang, handleKey, guestKeyHash)."
+        },
+        "folders": {
+          "type": "array",
+          "description": "Archived folders (0 to 100)."
+        },
+        "portfolio": {
+          "type": "array",
+          "description": "Archived portfolio items (0 to 600)."
+        },
+        "wishlist": {
+          "type": "array",
+          "description": "Archived wishlist items (0 to 400)."
+        },
+        "tradeListings": {
+          "type": "array",
+          "description": "Archived trade listings owned by this account (0 to 60)."
+        },
+        "deletedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "deletedByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "deletedByEmail": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 200
+        }
+      },
+      "required": [
+        "archiveId",
+        "accountType",
+        "originalId",
+        "displayName",
+        "email",
+        "photoUrl",
+        "role",
+        "profileData",
+        "folders",
+        "portfolio",
+        "wishlist",
+        "tradeListings",
+        "deletedAt",
+        "deletedByUid",
+        "deletedByEmail",
+        "reason"
+      ]
+    },
+    "AdminInvite": {
+      "title": "AdminInvite",
+      "description": "Pre-authorized admin invitation keyed by SHA-256 hash of normalized lowercase Google email. Automatically promotes matching verified user upon sign-in.",
+      "type": "object",
+      "properties": {
+        "emailKey": {
+          "type": "string",
+          "minLength": 64,
+          "maxLength": 64,
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "createdByUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByEmail": {
+          "type": "string",
+          "format": "email",
+          "minLength": 3,
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "emailKey",
+        "email",
+        "displayName",
+        "createdByUid",
+        "createdByEmail",
+        "createdAt"
+      ]
+    },
+    "GuestAuthProof": {
+      "title": "GuestAuthProof",
+      "description": "Write-only non-readable cryptographic proof document written atomically in a batch alongside guest listing or guest account updates/deletes so raw secrets are never exposed on readable documents.",
+      "type": "object",
+      "properties": {
+        "guestId": {
+          "type": "string",
+          "minLength": 18,
+          "maxLength": 64,
+          "pattern": "^guest_[a-zA-Z0-9_\\-]{12,58}$"
+        },
+        "proof": {
+          "type": "string",
+          "minLength": 16,
+          "maxLength": 64
+        },
+        "issuedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["guestId", "proof", "issuedAt"]
+    }
+  },
+  "firestore": {
+    "/config/{configId}": {
+      "schema": { "$ref": "#/entities/AccessConfig" },
+      "description": "Singleton capacity configuration document at /config/access enforcing the free-tier user account limit."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Trusted administrator lookup documents."
+    },
+    "/adminInvites/{emailKey}": {
+      "schema": { "$ref": "#/entities/AdminInvite" },
+      "description": "Admin-managed pre-authorized admin invites keyed by SHA-256 of normalized email; readable only by admins or the matching verified email."
+    },
+    "/handles/{handleKey}": {
+      "schema": { "$ref": "#/entities/CollectorHandle" },
+      "description": "Public non-PII unique handle reservations for registered accounts and admins."
+    },
+    "/users/{uid}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user account profiles with PII isolation and IDR rate preferences."
+    },
+    "/users/{uid}/folders/{folderId}": {
+      "schema": { "$ref": "#/entities/PortfolioFolder" },
+      "description": "Per-user portfolio folders toggling between Deck Mode and Pile of Cards mode."
+    },
+    "/users/{uid}/portfolio/{itemId}": {
+      "schema": { "$ref": "#/entities/PortfolioItem" },
+      "description": "Per-user owned card holdings linked to portfolio folders."
+    },
+    "/users/{uid}/wishlist/{wishlistId}": {
+      "schema": { "$ref": "#/entities/WishlistItem" },
+      "description": "Per-user multi-copy card wishlist items linked to portfolio folders."
+    },
+    "/guestAccounts/{guestId}": {
+      "schema": { "$ref": "#/entities/GuestAccount" },
+      "description": "Guest and portable local account snapshots readable strictly by admins, writable and deletable by the owning account via cryptographic key proof."
+    },
+    "/guestAuthProofs/{guestId}": {
+      "schema": { "$ref": "#/entities/GuestAuthProof" },
+      "description": "Write-only non-readable cryptographic proof documents used atomically in batches to verify portable/guest account ownership."
+    },
+    "/deletedAccounts/{archiveId}": {
+      "schema": { "$ref": "#/entities/DeletedAccountArchive" },
+      "description": "Admin-only restorable archives for admin-deleted registered user and guest accounts."
+    },
+    "/tradeListings/{listingId}": {
+      "schema": { "$ref": "#/entities/TradeListing" },
+      "description": "Public multi-account WTS/WTB/WTT trade board readable by the community and writable strictly by each listing owner (Google or portable local account with key proof) or admin."
+    },
+    "/tradeListings/{listingId}/interests/{actorId}": {
+      "schema": { "$ref": "#/entities/TradeInterest" },
+      "description": "Per-actor interest records synced atomically with TradeListing.interestCount."
+    }
+  }
+}
