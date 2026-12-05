@@ -295,7 +295,11 @@ export function isStaticHost(): boolean {
   if (import.meta.env.VITE_STATIC_SITE === 'true') return true;
   if (typeof window !== 'undefined') {
     const h = window.location.hostname.toLowerCase();
-    if (h.endsWith('.github.io')) return true;
+    const p = window.location.protocol.toLowerCase();
+    const cap = (window as unknown as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    if (h.endsWith('.github.io') || p === 'capacitor:' || p === 'file:' || Boolean(cap?.isNativePlatform?.())) {
+      return true;
+    }
   }
   return false;
 }

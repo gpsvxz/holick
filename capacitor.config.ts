@@ -1,17 +1,16 @@
 /**
- * Capacitor configuration for building an Android APK from the HoloTell web build.
+ * Capacitor configuration for building an Android APK from the Holick web build.
  * See APK_BUILD_GUIDE.md for build instructions.
  */
 const config = {
   appId: 'id.holotell.app',
-  appName: 'HoloTell',
+  appName: 'Holick',
   webDir: 'dist',
   bundledWebRuntime: false,
   server: {
     androidScheme: 'https',
-    // When running in APK mode pointing to your hosted HoloTell backend API,
-    // set url to your deployed HTTPS origin (e.g., https://your-holotell-domain.run.app)
-    // so /api/market, /api/history, and /api/card-image work seamlessly.
+    // Leave `url` unset for standalone offline-capable APK (built with `npm run build:apk`).
+    // Or set `url` to your deployed HTTPS backend/GitHub Pages URL for instant OTA updates.
     cleartext: false,
   },
   android: {

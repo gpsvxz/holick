@@ -1,47 +1,55 @@
-# Building an Android APK for HoloTell
+# Building an Android APK for Holick
 
-HoloTell is pre-configured as an installable **Progressive Web App (PWA)** with a complete Web App Manifest, Service Worker, offline card image storage, mobile bottom navigation, and `capacitor.config.ts`.
-
-You can generate an Android `.apk` using either **Option A (Fastest — TWA / PWABuilder)** or **Option B (Capacitor Native Wrapper)**.
+Holick is pre-configured as an installable **Progressive Web App (PWA)** with a complete Web App Manifest, Service Worker, offline card image storage, `capacitor.config.ts`, `public/.well-known/assetlinks.json`, and an automated GitHub Actions APK builder.
 
 ---
 
 ## Option A: Trusted Web Activity (TWA) APK via PWABuilder or Bubblewrap (Recommended)
 
-Because HoloTell already ships with a full PWA manifest (`manifest.webmanifest`), PNG icons (`192x192`, `512x512`, `maskable`), Service Worker, and `public/.well-known/assetlinks.json`:
+This is the easiest and best option when your app is live on **GitHub Pages (`https://<username>.github.io/...`)** because it runs inside Chrome's engine, so **Google Sign-In works natively**, and updates automatically whenever you push to GitHub:
 
-1. Deploy HoloTell to your public HTTPS URL.
-2. Visit **https://www.pwabuilder.com/** and enter your deployed URL — or run Bubblewrap locally:
+1. Deploy Holick to GitHub Pages (push to `main` and enable **Settings → Pages → Source: GitHub Actions**).
+2. Visit **https://www.pwabuilder.com/** and enter your GitHub Pages URL (e.g., `https://<username>.github.io/holick/`) → click **Package for stores → Android** to download your APK — or use Bubblewrap locally:
    ```bash
    npm i -g @bubblewrap/cli
-   bubblewrap init --manifest https://YOUR-DOMAIN/manifest.webmanifest
+   bubblewrap init --manifest https://<username>.github.io/holick/manifest.webmanifest
    bubblewrap build
    ```
-3. Copy the SHA-256 fingerprint of your Android signing keystore into `public/.well-known/assetlinks.json` and redeploy so the APK launches full-screen without the Chrome URL bar.
+3. Copy the SHA-256 fingerprint of your Android signing keystore into `public/.well-known/assetlinks.json` and push to redeploy so the APK opens full-screen without the Chrome address bar.
 
 ---
 
-## Option B: Capacitor Android Project (Direct APK with Android Studio)
+## Option B: One-Click Capacitor APK via GitHub Actions (No Android Studio Needed)
 
-1. Install Capacitor CLI and Android platform locally:
+If you want a standalone `.apk` built in the cloud without installing Android Studio locally:
+
+1. Go to your GitHub repository → **Actions** tab.
+2. Select **Build Holick Android APK** → click **Run workflow**.
+3. When finished, download the **`holick-debug-apk`** artifact (`app-debug.apk`) and install it on your Android phone.
+
+> **Note on Google Sign-In in Capacitor WebView**:
+> Android WebView (`https://localhost`) restricts Google OAuth popups (`disallowed_useragent`). Standalone Capacitor APKs work best for **Local / Guest mode, Portfolio, Wishlist, and Market Prices**; for full **Google Sign-In + Admin Dashboard**, use **Option A (TWA APK)** or install the PWA directly from Chrome ("Add to Home screen").
+
+---
+
+## Option C: Local Capacitor Android Build (With Android Studio)
+
+1. Build the static APK web bundle (`VITE_STATIC_SITE=true`, root `/`):
    ```bash
-   npm install @capacitor/core
-   npm install -D @capacitor/cli @capacitor/android
+   npm install --legacy-peer-deps
+   npm run build:apk
    ```
-2. Build the production web bundle:
+2. Install Capacitor and initialize the Android project:
    ```bash
-   npm run build
-   ```
-3. Initialize Android project using the included `capacitor.config.ts`:
-   ```bash
+   npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
    npx cap add android
    npx cap sync android
    ```
-4. Open in Android Studio and build your signed APK:
+3. Open in Android Studio and build your APK (**Build → Build Bundle(s) / APK(s) → Build APK(s)**):
    ```bash
    npx cap open android
    ```
-   Then choose **Build → Build Bundle(s) / APK(s) → Build APK(s)**.
-
-> **Note on Live Market API & Google Sign-In in APK**:
-> Set `server.url` in `capacitor.config.ts` to your deployed HTTPS HoloTell URL (or configure your Firebase Authorized Domains) so `/api/market`, `/api/card-image`, and Google Sign-In work seamlessly inside the Android WebView.
+   Or build directly from the terminal:
+   ```bash
+   cd android && ./gradlew assembleDebug
+   ```
