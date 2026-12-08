@@ -35,6 +35,21 @@ jobs:
             npm install --legacy-peer-deps --no-audit --no-fund
           fi
 
+      - name: Apply custom Firebase config secret (optional)
+        env:
+          FIREBASE_CONFIG_JSON: ${{ secrets.FIREBASE_CONFIG_JSON }}
+        run: |
+          node -e '
+            const raw = (process.env.FIREBASE_CONFIG_JSON || "").trim();
+            if (!raw) process.exit(0);
+            const fs = require("fs");
+            const cfg = JSON.parse(raw);
+            if (!cfg.projectId || !cfg.apiKey || !cfg.appId) {
+              throw new Error("FIREBASE_CONFIG_JSON must include projectId, apiKey, and appId");
+            }
+            fs.writeFileSync("firebase-applet-config.json", JSON.stringify({ firestoreDatabaseId: "(default)", ...cfg }, null, 2));
+          '
+
       - name: Build static site for GitHub Pages
         env:
           VITE_STATIC_SITE: 'true'

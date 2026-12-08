@@ -414,6 +414,27 @@ export default function App() {
       />
 
       <main className="mx-auto w-full max-w-[1440px] flex-1 px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        {/* Google Sign-In Error Banner */}
+        {store.authError && (
+          <div className="mb-6 flex items-start justify-between gap-3 rounded-xl border border-rose-500/40 bg-rose-500/10 px-4 py-3 text-xs text-rose-900 dark:text-rose-200">
+            <div className="flex items-start gap-2.5">
+              <ShieldAlert className="h-4 w-4 shrink-0 mt-0.5 text-rose-500" />
+              <div>
+                <p className="font-semibold">Google Sign-In Issue</p>
+                <p className="mt-0.5 leading-relaxed opacity-95">{store.authError}</p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={store.clearAuthError}
+              aria-label="Dismiss sign-in error"
+              className="rounded-lg p-1 text-rose-700 dark:text-rose-300 hover:bg-rose-500/15 cursor-pointer shrink-0"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        )}
+
         {/* Account Capacity / Local-to-Cloud Sync Notice */}
         {showCapacityBanner && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-xs text-amber-800 dark:text-amber-200">

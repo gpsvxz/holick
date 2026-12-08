@@ -1,12 +1,12 @@
 {
-  "projectId": "spherical-virtue-l0h4j",
+  "projectId": "gen-lang-client-0526212247",
   "appId": "1:626720783867:web:0744184dd725639bf49f5e",
-  "apiKey": "AIzaSyDjWI9CvD3HFj_KbnaMifSo2RkpenJZ-Nw",
-  "authDomain": "spherical-virtue-l0h4j.firebaseapp.com",
-  "firestoreDatabaseId": "ai-studio-holick-2ee42fec-dd54-4ea5-800f-4c12416e89ca",
-  "storageBucket": "spherical-virtue-l0h4j.firebasestorage.app",
+  "apiKey": "AIzaSyBvzScqMXD32B3Ax9UnG34D0J8Ybk6MmGs",
+  "authDomain": "gen-lang-client-0526212247.firebaseapp.com",
+  "firestoreDatabaseId": "(default)",
+  "storageBucket": "gen-lang-client-0526212247.firebasestorage.app",
   "messagingSenderId": "626720783867",
   "measurementId": "",
-  "oAuthClientId": "626720783867-ul66eksotngpkb0ofmp79nuc31g3s14r.apps.googleusercontent.com",
+  "oAuthClientId": "",
   "recaptchaSiteKey": ""
 }

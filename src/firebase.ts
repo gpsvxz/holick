@@ -5,10 +5,12 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'goldy.emasy@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
-export const FIREBASE_DATABASE_ID = firebaseConfig.firestoreDatabaseId;
+const databaseId =
+  (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim() || '(default)';
+export const FIREBASE_DATABASE_ID = databaseId;
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+export const db = getFirestore(app, databaseId);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -74,10 +76,12 @@ async function testConnection() {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
+    // Non-blocking connection check
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Please check your Firebase configuration.');
+      console.warn('Firestore is operating offline or awaiting initial connection.');
     }
   }
 }
 
-testConnection();
+testConnection().catch(() => {});
+

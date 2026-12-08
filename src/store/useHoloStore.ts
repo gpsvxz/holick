@@ -25,6 +25,7 @@ import {
 } from 'firebase/firestore';
 import {
   ADMIN_BOOTSTRAP_EMAIL,
+  FIREBASE_PROJECT_ID,
   OperationType,
   auth,
   db,
@@ -2802,13 +2803,35 @@ export function useHoloStore() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Google Sign-In cancelled.';
-      if (!msg.includes('popup-closed-by-user')) {
-        setAuthError(msg);
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      const rawMsg = err instanceof Error ? err.message : 'Google Sign-In cancelled.';
+      if (code === 'auth/popup-closed-by-user' || rawMsg.includes('popup-closed-by-user')) {
+        // User intentionally closed popup; keep UI quiet
+      } else if (
+        code === 'auth/unauthorized-domain' ||
+        rawMsg.includes('unauthorized-domain')
+      ) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Google Sign-In is not authorized for "${host}" on Firebase project "${FIREBASE_PROJECT_ID}". Link your own Firebase project and add "${host}" under Authentication → Settings → Authorized domains.`
+        );
+      } else if (code === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
+        setAuthError(
+          'Google Sign-In popup was blocked by your browser. Please allow popups for this site and try again.'
+        );
+      } else {
+        setAuthError(rawMsg);
       }
     } finally {
       setSigningIn(false);
     }
+  }, []);
+
+  const clearAuthError = useCallback(() => {
+    setAuthError(null);
   }, []);
 
   const signOutUser = useCallback(async () => {
@@ -7272,6 +7295,7 @@ export function useHoloStore() {
     importingLocal,
     tradesLoading,
     signInWithGoogle,
+    clearAuthError,
     signOutUser,
     updateAccessConfig,
     importLocalDataToCloud,
