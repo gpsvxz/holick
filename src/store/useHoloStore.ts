@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  GoogleAuthProvider,
   deleteUser,
   getRedirectResult,
   onAuthStateChanged,
+  signInWithCredential,
   signInWithPopup,
   signInWithRedirect,
   signOut,
@@ -2881,11 +2883,47 @@ export function useHoloStore() {
     setSigningIn(true);
     setAuthError(null);
     try {
-      const isNative = typeof window !== 'undefined' && ((window as any).Capacitor?.isNativePlatform() || window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:');
+      const isNative =
+        typeof window !== 'undefined' &&
+        (Boolean((window as any).Capacitor?.isNativePlatform?.()) ||
+          window.location.protocol === 'capacitor:' ||
+          window.location.protocol === 'ionic:' ||
+          (window.location.hostname === 'localhost' && Boolean(window.navigator?.userAgent?.includes('wv'))));
+
       if (isNative) {
-        await signInWithRedirect(auth, googleProvider);
-        return;
+        try {
+          const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
+          GoogleAuth.initialize({
+            clientId: '626720783867-ul66eksotngpkb0ofmp79nuc31g3s14r.apps.googleusercontent.com',
+            scopes: ['profile', 'email'],
+            grantOfflineAccess: true,
+          });
+          const googleUser = await GoogleAuth.signIn();
+          const idToken = googleUser?.authentication?.idToken;
+          if (idToken) {
+            const credential = GoogleAuthProvider.credential(idToken);
+            await signInWithCredential(auth, credential);
+            return;
+          }
+        } catch (nativeErr: any) {
+          const errMsg = nativeErr instanceof Error ? nativeErr.message : String(nativeErr || '');
+          if (
+            errMsg.includes('12501') ||
+            errMsg.toLowerCase().includes('cancel') ||
+            errMsg.toLowerCase().includes('closed')
+          ) {
+            return;
+          }
+          if (errMsg.includes('10') || errMsg.toLowerCase().includes('developer error')) {
+            setAuthError(
+              'Android Google Sign-In requires your app SHA-256 fingerprint in Firebase Console: go to Project Settings → Your Apps → Android (com.holick.app) and paste your SHA-256 fingerprint.'
+            );
+            return;
+          }
+          console.warn('Native GoogleAuth fallback to web popup:', nativeErr);
+        }
       }
+
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code =
@@ -2901,7 +2939,7 @@ export function useHoloStore() {
       ) {
         const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
         setAuthError(
-          `Google Sign-In is not authorized for "${host}" on Firebase project "${FIREBASE_PROJECT_ID}". Link your own Firebase project and add "${host}" under Authentication → Settings → Authorized domains.`
+          `Google Sign-In is not authorized for "${host}" on Firebase project "${FIREBASE_PROJECT_ID}". To fix this in your Android APK or localhost, go to https://console.firebase.google.com/project/${FIREBASE_PROJECT_ID}/authentication/settings and add "localhost", "127.0.0.1", and "${host}" under Authorized domains.`
         );
       } else if (
         code === 'auth/popup-blocked' ||

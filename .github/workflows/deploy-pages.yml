@@ -43,11 +43,23 @@ jobs:
             const raw = (process.env.FIREBASE_CONFIG_JSON || "").trim();
             if (!raw) process.exit(0);
             const fs = require("fs");
-            const cfg = JSON.parse(raw);
+            let cfg;
+            try {
+              cfg = JSON.parse(raw);
+            } catch (jsonErr) {
+              try {
+                const clean = raw.replace(/^\s*(?:const|let|var)\s+\w+\s*=\s*/, "").replace(/;\s*$/, "");
+                cfg = Function("\"use strict\"; return (" + clean + ")")();
+              } catch (evalErr) {
+                console.error("Invalid FIREBASE_CONFIG_JSON format:", jsonErr.message);
+                process.exit(1);
+              }
+            }
             if (!cfg.projectId || !cfg.apiKey || !cfg.appId) {
               throw new Error("FIREBASE_CONFIG_JSON must include projectId, apiKey, and appId");
             }
             fs.writeFileSync("firebase-applet-config.json", JSON.stringify({ firestoreDatabaseId: "(default)", ...cfg }, null, 2));
+            console.log("Applied custom Firebase config for project:", cfg.projectId);
           '
 
       - name: Build static site for GitHub Pages

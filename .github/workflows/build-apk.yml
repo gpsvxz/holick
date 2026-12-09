@@ -1,10 +1,19 @@
-name: Build Holick Android APK
+name: Build & Deploy Holick Android APK
 
 on:
   workflow_dispatch:
+    inputs:
+      create_release:
+        description: 'Publish as a downloadable GitHub Release'
+        required: false
+        type: boolean
+        default: true
+  push:
+    tags:
+      - 'v*'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-apk:
@@ -51,11 +60,23 @@ jobs:
             const raw = (process.env.FIREBASE_CONFIG_JSON || "").trim();
             if (!raw) process.exit(0);
             const fs = require("fs");
-            const cfg = JSON.parse(raw);
+            let cfg;
+            try {
+              cfg = JSON.parse(raw);
+            } catch (jsonErr) {
+              try {
+                const clean = raw.replace(/^\s*(?:const|let|var)\s+\w+\s*=\s*/, "").replace(/;\s*$/, "");
+                cfg = Function("\"use strict\"; return (" + clean + ")")();
+              } catch (evalErr) {
+                console.error("Invalid FIREBASE_CONFIG_JSON format:", jsonErr.message);
+                process.exit(1);
+              }
+            }
             if (!cfg.projectId || !cfg.apiKey || !cfg.appId) {
               throw new Error("FIREBASE_CONFIG_JSON must include projectId, apiKey, and appId");
             }
             fs.writeFileSync("firebase-applet-config.json", JSON.stringify({ firestoreDatabaseId: "(default)", ...cfg }, null, 2));
+            console.log("Applied custom Firebase config for project:", cfg.projectId);
           '
 
       - name: Build static web bundle for APK
@@ -63,20 +84,81 @@ jobs:
 
       - name: Install Capacitor CLI & Android platform
         run: |
-          npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
+          npm install --no-save --legacy-peer-deps @capacitor/core@6.2.0 @capacitor/cli @capacitor/android @codetrix-studio/capacitor-google-auth@3.3.6
           if [ ! -d android ]; then
             npx cap add android
           fi
           npx cap sync android
 
-      - name: Build Debug APK
+      - name: Configure Android Native Google Sign-In in strings.xml
+        run: |
+          STRINGS_FILE="android/app/src/main/res/values/strings.xml"
+          if [ -f "$STRINGS_FILE" ]; then
+            if ! grep -q "server_client_id" "$STRINGS_FILE"; then
+              sed -i 's|</resources>|    <string name="server_client_id">626720783867-ul66eksotngpkb0ofmp79nuc31g3s14r.apps.googleusercontent.com</string>\n</resources>|' "$STRINGS_FILE"
+            fi
+          fi
+
+      - name: Build APK with Gradle
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon
 
+      - name: Prepare APK binary & extract SHA-256 fingerprint
+        run: |
+          APK_SRC="android/app/build/outputs/apk/debug/app-debug.apk"
+          cp "$APK_SRC" Holick.apk
+
+          # Extract SHA-256 fingerprint from the signed APK
+          FP_OUTPUT="$(keytool -printcert -jarfile Holick.apk 2>/dev/null || true)"
+          SHA256="$(echo "$FP_OUTPUT" | grep -i "SHA256:" | head -n1 | sed -E 's/.*SHA256:[[:space:]]*//' | tr -d ' ')"
+
+          echo "APK_SHA256=$SHA256" >> "$GITHUB_ENV"
+
+          echo "=========================================================="
+          echo "🔑 ANDROID SIGNING KEY SHA-256 FINGERPRINT:"
+          echo "$SHA256"
+          echo "=========================================================="
+
+          # Print cleanly into GitHub Actions Job Summary
+          {
+            echo "## 📱 Holick Android APK Build Succeeded"
+            echo ""
+            echo "### 🔑 Android Signing Certificate SHA-256 Fingerprint:"
+            echo "\`\`\`"
+            echo "$SHA256"
+            echo "\`\`\`"
+            echo ""
+            echo "> **Note:** Copy this SHA-256 fingerprint into \`public/.well-known/assetlinks.json\` and your [Firebase Console](https://console.firebase.google.com/) under **Project Settings → Your Apps → Android app** if configuring credentials."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload APK artifact
         uses: actions/upload-artifact@v6
         with:
-          name: holick-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          name: Holick-Android-APK
+          path: Holick.apk
+
+      - name: Publish GitHub Release with APK
+        if: github.event.inputs.create_release == 'true' || startsWith(github.ref, 'refs/tags/v')
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG_NAME="${{ github.ref_name }}"
+          if [[ "$TAG_NAME" != v* ]]; then
+            TAG_NAME="v$(date +'%Y.%m.%d-%H%M')"
+          fi
+
+          echo "Creating or updating GitHub Release: $TAG_NAME"
+          gh release create "$TAG_NAME" Holick.apk \
+            --title "Holick Android APK ($TAG_NAME)" \
+            --notes "🚀 **Holick Android APK release**
+
+### 📦 Installation Instructions:
+1. Download **\`Holick.apk\`** below directly to your Android device.
+2. Open the file to install (allow 'Install unknown apps' if prompted).
+
+### 🔑 Signing Certificate SHA-256 Fingerprint:
+\`${{ env.APK_SHA256 }}\`" \
+            --draft=false \
+            --prerelease=false || gh release upload "$TAG_NAME" Holick.apk --clobber

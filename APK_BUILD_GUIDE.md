@@ -1,55 +1,84 @@
-# Building an Android APK for Holick
+# Building & Deploying the Holick Android APK
 
-Holick is pre-configured as an installable **Progressive Web App (PWA)** with a complete Web App Manifest, Service Worker, offline card image storage, `capacitor.config.ts`, `public/.well-known/assetlinks.json`, and an automated GitHub Actions APK builder.
-
----
-
-## Option A: Trusted Web Activity (TWA) APK via PWABuilder or Bubblewrap (Recommended)
-
-This is the easiest and best option when your app is live on **GitHub Pages (`https://<username>.github.io/...`)** because it runs inside Chrome's engine, so **Google Sign-In works natively**, and updates automatically whenever you push to GitHub:
-
-1. Deploy Holick to GitHub Pages (push to `main` and enable **Settings → Pages → Source: GitHub Actions**).
-2. Visit **https://www.pwabuilder.com/** and enter your GitHub Pages URL (e.g., `https://<username>.github.io/holick/`) → click **Package for stores → Android** to download your APK — or use Bubblewrap locally:
-   ```bash
-   npm i -g @bubblewrap/cli
-   bubblewrap init --manifest https://<username>.github.io/holick/manifest.webmanifest
-   bubblewrap build
-   ```
-3. Copy the SHA-256 fingerprint of your Android signing keystore into `public/.well-known/assetlinks.json` and push to redeploy so the APK opens full-screen without the Chrome address bar.
+Holick supports direct automated APK builds and deployment right through your **GitHub Repository** using GitHub Actions, as well as Progressive Web App (PWA) and Trusted Web Activity (TWA) builds.
 
 ---
 
-## Option B: One-Click Capacitor APK via GitHub Actions (No Android Studio Needed)
+## 🚀 Deploy APK Directly Through GitHub (One-Click)
 
-If you want a standalone `.apk` built in the cloud without installing Android Studio locally:
+Your repository includes an automated GitHub Actions workflow (`.github/workflows/build-apk.yml`) that builds and deploys the APK for you without needing Android Studio or Java installed on your computer.
 
-1. Go to your GitHub repository → **Actions** tab.
-2. Select **Build Holick Android APK** → click **Run workflow**.
-3. When finished, download the **`holick-debug-apk`** artifact (`app-debug.apk`) and install it on your Android phone.
-
-> **Note on Google Sign-In in Capacitor WebView**:
-> Android WebView (`https://localhost`) restricts Google OAuth popups (`disallowed_useragent`). Standalone Capacitor APKs work best for **Local / Guest mode, Portfolio, Wishlist, and Market Prices**; for full **Google Sign-In + Admin Dashboard**, use **Option A (TWA APK)** or install the PWA directly from Chrome ("Add to Home screen").
+### Steps to Deploy:
+1. Push your code to your GitHub repository.
+2. In your GitHub repository, click on the **Actions** tab at the top.
+3. In the left sidebar, click **Build & Deploy Holick Android APK**.
+4. Click the **Run workflow** dropdown button on the right:
+   - Check **"Publish as a downloadable GitHub Release"** (checked by default).
+   - Click the green **Run workflow** button.
+5. GitHub will compile the app and automatically create a **GitHub Release**!
+6. Visit your repository's **Releases** page (`https://github.com/<your-username>/<your-repo>/releases`) to download **`Holick.apk`** directly to your Android device with one tap.
 
 ---
 
-## Option C: Local Capacitor Android Build (With Android Studio)
+## 🔑 Where is the Signing Key's SHA-256 Fingerprint?
 
-1. Build the static APK web bundle (`VITE_STATIC_SITE=true`, root `/`):
-   ```bash
-   npm install --legacy-peer-deps
-   npm run build:apk
+The SHA-256 fingerprint is the cryptographic signature of the certificate used to sign your Android APK. It is required for Android's **Digital Asset Links** (`assetlinks.json`) and Firebase Authentication to verify that the app running on the device belongs to your authorized domain.
+
+Here is where to find it:
+
+### 1. Directly in GitHub Actions (Automatic)
+The GitHub Actions build workflow automatically extracts the SHA-256 fingerprint from the compiled APK!
+- When the **Build & Deploy Holick Android APK** workflow finishes, click on the completed run.
+- Under **Summary**, you will see a box titled **"Android Signing Certificate SHA-256 Fingerprint:"** with the exact value (e.g. `14:6D:E9:...`).
+
+### 2. From Any Downloaded APK (Using Command Line)
+If you already downloaded `Holick.apk` or `app-debug.apk`, run this command in your terminal:
+```bash
+keytool -printcert -jarfile Holick.apk
+```
+Look for the line that starts with `SHA256:`.
+
+### 3. If Generating Your Own Release Keystore
+If you create your own release keystore for production:
+```bash
+keytool -genkey -v -keystore my-release-key.jks -alias holick -keyalg RSA -keysize 2048 -validity 10000
+```
+Inspect its fingerprint with:
+```bash
+keytool -list -v -keystore my-release-key.jks -alias holick
+```
+
+### 4. If Using PWABuilder (for TWA)
+When PWABuilder packages your site into an Android app:
+- It creates and signs the package.
+- It provides a download containing `assetlinks.json` already filled in with the signing key's SHA-256 fingerprint, or provides a copy of your `.keystore` file.
+
+### 5. If Using Google Play App Signing
+If you upload to the Google Play Store:
+- Go to **Google Play Console** → Select your app.
+- Go to **Release → Setup → App Integrity**.
+- Under **App signing key certificate**, copy the **SHA-256 certificate fingerprint**.
+
+---
+
+## 📋 What to Do With Your SHA-256 Fingerprint
+
+1. Open `public/.well-known/assetlinks.json`.
+2. Replace `"REPLACE_WITH_YOUR_ANDROID_SIGNING_KEY_SHA256_FINGERPRINT"` with your fingerprint:
+   ```json
+   [
+     {
+       "relation": ["delegate_permission/common.handle_all_urls"],
+       "target": {
+         "namespace": "android_app",
+         "package_name": "com.holick.app",
+         "sha256_cert_fingerprints": [
+           "14:6D:E9:XX:XX:XX:..."
+         ]
+       }
+     }
+   ]
    ```
-2. Install Capacitor and initialize the Android project:
-   ```bash
-   npm install --no-save --legacy-peer-deps @capacitor/core @capacitor/cli @capacitor/android
-   npx cap add android
-   npx cap sync android
-   ```
-3. Open in Android Studio and build your APK (**Build → Build Bundle(s) / APK(s) → Build APK(s)**):
-   ```bash
-   npx cap open android
-   ```
-   Or build directly from the terminal:
-   ```bash
-   cd android && ./gradlew assembleDebug
-   ```
+3. In [Firebase Console](https://console.firebase.google.com/):
+   - Go to **Project Settings → Your apps → Android app (`com.holick.app`)**.
+   - Click **Add fingerprint** and paste the SHA-256 value so Firebase allows your Android app to authenticate.

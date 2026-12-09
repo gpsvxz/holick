@@ -3,7 +3,7 @@
     "relation": ["delegate_permission/common.handle_all_urls"],
     "target": {
       "namespace": "android_app",
-      "package_name": "id.holotell.app",
+      "package_name": "com.holick.app",
       "sha256_cert_fingerprints": [
         "A8:2E:24:3F:81:FA:90:74:E6:7E:CD:15:49:C0:92:29:D6:3B:0B:48:FE:67:74:7A:2C:25:02:61:9B:2D:26:DB"
       ]
