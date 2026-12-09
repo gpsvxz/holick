@@ -1,7 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { GoogleAuthProvider, getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfigJson from '../firebase-applet-config.json';
+import firebaseConfigJson from '@/firebase-applet-config.json';
 
 let firebaseConfig = firebaseConfigJson;
 try {
