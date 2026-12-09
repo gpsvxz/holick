@@ -1,7 +1,22 @@
 import { initializeApp } from 'firebase/app';
 import { GoogleAuthProvider, getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
-import firebaseConfig from '../firebase-applet-config.json';
+import firebaseConfigJson from '../firebase-applet-config.json';
+
+let firebaseConfig = firebaseConfigJson;
+try {
+  const customEnv = (import.meta as any).env?.VITE_FIREBASE_CONFIG;
+  if (customEnv) {
+    firebaseConfig = JSON.parse(customEnv);
+  } else {
+    const localCustom = localStorage.getItem('holick_custom_firebase_config');
+    if (localCustom) {
+      firebaseConfig = JSON.parse(localCustom);
+    }
+  }
+} catch (e) {
+  console.warn('Failed to parse custom firebase config, using default', e);
+}
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'goldy.emasy@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
