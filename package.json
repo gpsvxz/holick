@@ -11,7 +11,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "postinstall": "node -e \"try { const fs=require('fs'); const f='node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle'; if (fs.existsSync(f)) { fs.writeFileSync(f, fs.readFileSync(f,'utf8').replace(/jcenter\\(\\)/g,'mavenCentral()')); } } catch(e){}\""
+    "postinstall": "node -e \"try { const fs=require('fs'); const f='node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle'; if (fs.existsSync(f)) { fs.writeFileSync(f, fs.readFileSync(f,'utf8').replace(/jcenter\\(\\)/g,'mavenCentral()').replace(/proguard-android\\.txt/g,'proguard-android-optimize.txt')); } } catch(e){}\""
   },
   "dependencies": {
     "@capacitor/core": "6.2.0",

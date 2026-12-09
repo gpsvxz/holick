@@ -80,8 +80,9 @@ jobs:
       - name: Install Capacitor CLI & Android platform
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core@6.2.0 @capacitor/cli @capacitor/android @codetrix-studio/capacitor-google-auth@3.3.6
-          # Modern Gradle 9 removed jcenter(); replace with mavenCentral()
+          # Modern Gradle 9 compatibility patches for capacitor-google-auth
           sed -i 's/jcenter()/mavenCentral()/g' node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle || true
+          sed -i 's/proguard-android\.txt/proguard-android-optimize.txt/g' node_modules/@codetrix-studio/capacitor-google-auth/android/build.gradle || true
           if [ ! -d android ]; then
             npx cap add android
           fi
