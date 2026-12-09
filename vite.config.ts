@@ -28,6 +28,33 @@ export default defineConfig(() => {
   return {
     base: basePath,
     plugins: [
+      {
+        name: 'ensure-firebase-config',
+        config() {
+          const configPath = path.resolve(import.meta.dirname, 'firebase-applet-config.json');
+          if (!fs.existsSync(configPath)) {
+            fs.writeFileSync(
+              configPath,
+              JSON.stringify(
+                {
+                  projectId: 'spherical-virtue-l0h4j',
+                  appId: '1:626720783867:web:0744184dd725639bf49f5e',
+                  apiKey: 'AIzaSyDjWI9CvD3HFj_KbnaMifSo2RkpenJZ-Nw',
+                  authDomain: 'spherical-virtue-l0h4j.firebaseapp.com',
+                  firestoreDatabaseId: 'ai-studio-holick-2ee42fec-dd54-4ea5-800f-4c12416e89ca',
+                  storageBucket: 'spherical-virtue-l0h4j.firebasestorage.app',
+                  messagingSenderId: '626720783867',
+                  measurementId: '',
+                  oAuthClientId: '',
+                  recaptchaSiteKey: '',
+                },
+                null,
+                2
+              )
+            );
+          }
+        },
+      },
       react(),
       tailwindcss(),
       VitePWA({
