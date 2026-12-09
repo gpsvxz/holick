@@ -45,12 +45,7 @@ jobs:
           fi
 
       - name: Install web dependencies
-        run: |
-          if [ -f package-lock.json ]; then
-            npm ci --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps --no-audit --no-fund
-          fi
+        run: npm install --legacy-peer-deps --no-audit --no-fund
 
       - name: Apply custom Firebase config secret (optional)
         env:
