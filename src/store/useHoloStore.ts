@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   deleteUser,
+  getRedirectResult,
   onAuthStateChanged,
   signInWithPopup,
+  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -1475,6 +1477,7 @@ export function useHoloStore() {
 
   // Firebase Auth listener + atomic user limit registration gate
   useEffect(() => {
+    getRedirectResult(auth).catch(() => {});
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
@@ -2878,6 +2881,11 @@ export function useHoloStore() {
     setSigningIn(true);
     setAuthError(null);
     try {
+      const isNative = typeof window !== 'undefined' && ((window as any).Capacitor?.isNativePlatform() || window.location.protocol === 'capacitor:' || window.location.protocol === 'ionic:');
+      if (isNative) {
+        await signInWithRedirect(auth, googleProvider);
+        return;
+      }
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
       const code =
@@ -2895,10 +2903,18 @@ export function useHoloStore() {
         setAuthError(
           `Google Sign-In is not authorized for "${host}" on Firebase project "${FIREBASE_PROJECT_ID}". Link your own Firebase project and add "${host}" under Authentication → Settings → Authorized domains.`
         );
-      } else if (code === 'auth/popup-blocked' || rawMsg.includes('popup-blocked')) {
-        setAuthError(
-          'Google Sign-In popup was blocked by your browser. Please allow popups for this site and try again.'
-        );
+      } else if (
+        code === 'auth/popup-blocked' ||
+        code === 'auth/operation-not-supported-in-this-environment' ||
+        rawMsg.includes('popup-blocked') ||
+        rawMsg.includes('operation-not-supported')
+      ) {
+        try {
+          await signInWithRedirect(auth, googleProvider);
+          return;
+        } catch (redirectErr) {
+          setAuthError(redirectErr instanceof Error ? redirectErr.message : 'Sign-In redirect failed.');
+        }
       } else {
         setAuthError(rawMsg);
       }
