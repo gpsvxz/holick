@@ -226,3 +226,18 @@ export function isSafeExternalUrl(url: string): boolean {
     url.startsWith('https://www.tcgplayer.com/')
   );
 }
+
+export function compareCardsByNumberThenRarity(
+  a: { cardNumber: string; rarity: string; artIndex?: number },
+  b: { cardNumber: string; rarity: string; artIndex?: number }
+): number {
+  const numCmp = a.cardNumber.localeCompare(b.cardNumber, undefined, {
+    numeric: true,
+    sensitivity: 'base',
+  });
+  if (numCmp !== 0) return numCmp;
+  const rankA = RARITY_RANK[a.rarity] ?? 0;
+  const rankB = RARITY_RANK[b.rarity] ?? 0;
+  if (rankA !== rankB) return rankB - rankA; // Highest rarity first for same card number
+  return (a.artIndex ?? 0) - (b.artIndex ?? 0);
+}

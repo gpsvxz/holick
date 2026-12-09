@@ -150,7 +150,7 @@
     },
     "PortfolioFolder": {
       "title": "PortfolioFolder",
-      "description": "A user's portfolio folder supporting Deck Mode (Oshi/Holomem/Support/Cheer) or Pile of Cards mode.",
+      "description": "A user's portfolio folder supporting Deck Mode, Pile of Cards mode, nested subfolders, manual ordering, and Staples importing.",
       "type": "object",
       "properties": {
         "id": {
@@ -175,6 +175,21 @@
         },
         "isDefault": {
           "type": "boolean"
+        },
+        "parentId": {
+          "type": ["string", "null"]
+        },
+        "sortOrder": {
+          "type": "integer"
+        },
+        "cardSortMode": {
+          "type": "string"
+        },
+        "excludeFromValuation": {
+          "type": "boolean"
+        },
+        "importedFolderIds": {
+          "type": "array"
         },
         "createdAt": {
           "type": "string",
@@ -214,8 +229,7 @@
           "enum": ["JP", "EN"]
         },
         "condition": {
-          "type": "string",
-          "enum": ["Raw NM", "Raw LP", "PSA 10", "PSA 9", "BGS 9.5", "CGC 10"]
+          "type": "string"
         },
         "quantity": {
           "type": "integer"
@@ -233,6 +247,9 @@
           "type": "string",
           "minLength": 1,
           "maxLength": 60
+        },
+        "sortOrder": {
+          "type": "integer"
         },
         "notes": {
           "type": "string",
@@ -252,12 +269,10 @@
         "ownerId",
         "variantId",
         "edition",
-        "condition",
         "quantity",
         "buyPriceIdr",
         "folderId",
         "binder",
-        "notes",
         "addedAt",
         "updatedAt"
       ]

@@ -16,6 +16,7 @@ import {
   type PortfolioFolder,
   type PortfolioItem,
 } from '../types';
+import { formatFolderPath } from '../utils/folderTree';
 import { CardImage } from './CardImage';
 
 interface PortfolioMoveModalProps {
@@ -282,7 +283,7 @@ export function PortfolioMoveModal({
                         )}
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5 min-w-0">
-                            <span className="font-semibold truncate">{folder.name}</span>
+                            <span className="font-semibold truncate">{formatFolderPath(folders, folder.id)}</span>
                             {isUnfoldered && (
                               <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300 shrink-0">
                                 Default

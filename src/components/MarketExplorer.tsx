@@ -1,11 +1,13 @@
 import { useMemo, useState } from 'react';
 import {
+  CheckSquare,
   Heart,
   LayoutGrid,
   List,
   Minus,
   Plus,
   Search,
+  Store,
   X,
 } from 'lucide-react';
 import type { CardEdition, CardVariant, ExchangeRates, ProductInfo } from '../types';
@@ -14,11 +16,18 @@ import {
   COLOR_LABELS,
   RARITY_ORDER,
   RARITY_RANK,
+  compareCardsByNumberThenRarity,
   computeVariantPrices,
   formatIdr,
   formatJpy,
   formatUsd,
 } from '../utils/pricing';
+import {
+  matchesHolomemBloomFilter,
+  matchesSupportSubtypeFilter,
+  type HolomemBloomFilter,
+  type SupportSubtypeFilter,
+} from '../utils/cardFilters';
 import {
   CardAvailabilityBadges,
   EditionBadge,
@@ -27,6 +36,7 @@ import {
   isVariantAvailableInEdition,
 } from './CardBadges';
 import { CardImage } from './CardImage';
+import { SetTrackerView } from './SetTrackerView';
 
 export interface VariantCountBreakdown {
   total: number;
@@ -52,9 +62,13 @@ interface MarketExplorerProps {
     edition: CardEdition
   ) => void;
   onToggleWishlist: (variant: CardVariant, edition: CardEdition) => void;
+  onWishlistAllMissing?: (
+    entries: Array<{ variantId: string; edition: CardEdition; quantity: number }>
+  ) => void;
 }
 
 type SortOption =
+  | 'number-rarity'
   | 'price-desc'
   | 'price-asc'
   | 'jp-price-desc'
@@ -81,17 +95,23 @@ export function MarketExplorer({
   onSelectCard,
   onSetPortfolioQuantity,
   onToggleWishlist,
+  onWishlistAllMissing,
 }: MarketExplorerProps) {
+  const [explorerTab, setExplorerTab] = useState<'catalog' | 'sets'>('catalog');
   const [query, setQuery] = useState(initialQuery);
   const [setCode, setSetCode] = useState(initialSet);
   const [rarity, setRarity] = useState('all');
   const [cardType, setCardType] = useState('all');
+  const [holomemBloom, setHolomemBloom] = useState<HolomemBloomFilter>('all');
+  const [supportCategory, setSupportCategory] = useState<SupportSubtypeFilter>('all');
   const [color, setColor] = useState('all');
-  const [editionAvail, setEditionAvail] = useState<'all' | 'jp' | 'en' | 'both' | 'jp-only' | 'en-only'>('all');
+  const [editionAvail, setEditionAvail] = useState<
+    'all' | 'jp' | 'en' | 'both' | 'jp-only' | 'en-only' | 'unreleased' | 'unreleased-en' | 'unreleased-jp'
+  >('all');
   const [marketFilter, setMarketFilter] = useState<'all' | 'priced' | 'jp' | 'us' | 'both'>('all');
   const [ownership, setOwnership] = useState<'all' | 'owned' | 'not-owned' | 'wishlisted'>('all');
 
-  const [sortBy, setSortBy] = useState<SortOption>('price-desc');
+  const [sortBy, setSortBy] = useState<SortOption>('number-rarity');
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
@@ -102,12 +122,14 @@ export function MarketExplorer({
       ? 'both'
       : editionAvail === 'en' ||
           editionAvail === 'en-only' ||
+          editionAvail === 'unreleased-jp' ||
           marketFilter === 'us' ||
           sortBy === 'en-price-desc' ||
           sortBy === 'en-price-asc'
         ? 'en'
         : editionAvail === 'jp' ||
             editionAvail === 'jp-only' ||
+            editionAvail === 'unreleased-en' ||
             marketFilter === 'jp' ||
             sortBy === 'jp-price-desc' ||
             sortBy === 'jp-price-asc'
@@ -132,19 +154,19 @@ export function MarketExplorer({
     setVisibleCount(PAGE_SIZE);
     if (nextSort === 'jp-price-desc' || nextSort === 'jp-price-asc') {
       setMarketFilter('jp');
-      if (editionAvail === 'en' || editionAvail === 'en-only') {
+      if (editionAvail === 'en' || editionAvail === 'en-only' || editionAvail === 'unreleased-jp') {
         setEditionAvail('jp');
       }
     } else if (nextSort === 'en-price-desc' || nextSort === 'en-price-asc') {
       setMarketFilter('us');
-      if (editionAvail === 'jp' || editionAvail === 'jp-only') {
+      if (editionAvail === 'jp' || editionAvail === 'jp-only' || editionAvail === 'unreleased-en') {
         setEditionAvail('en');
       }
     } else if (nextSort === 'price-desc' || nextSort === 'price-asc') {
       if (marketFilter !== 'both' && editionAvail !== 'both') {
-        if (editionAvail === 'en' || editionAvail === 'en-only') {
+        if (editionAvail === 'en' || editionAvail === 'en-only' || editionAvail === 'unreleased-jp') {
           setMarketFilter('us');
-        } else if (editionAvail === 'jp' || editionAvail === 'jp-only') {
+        } else if (editionAvail === 'jp' || editionAvail === 'jp-only' || editionAvail === 'unreleased-en') {
           setMarketFilter('jp');
         } else if (marketFilter === 'all' || marketFilter === 'priced') {
           setMarketFilter(preferredLang === 'en' ? 'us' : 'jp');
@@ -156,6 +178,7 @@ export function MarketExplorer({
   // Sync external navigation filters (e.g., clicking a set chart or quick search from Overview)
   const [lastInitialSet, setLastInitialSet] = useState(initialSet);
   const [lastInitialQuery, setLastInitialQuery] = useState(initialQuery);
+
   if (initialSet !== lastInitialSet) {
     setLastInitialSet(initialSet);
     setSetCode(initialSet);
@@ -182,8 +205,17 @@ export function MarketExplorer({
             variant.setsEn.includes(setCode);
           if (!matchesSet) return false;
         }
-        if (rarity !== 'all' && variant.rarity !== rarity) return false;
+        if (rarity === 'no-alt-art') {
+          if (variant.artIndex !== 0) return false;
+        } else if (rarity !== 'all' && variant.rarity !== rarity) {
+          return false;
+        }
+
         if (cardType !== 'all' && variant.cardType !== cardType) return false;
+
+        if (!matchesHolomemBloomFilter(variant, holomemBloom)) return false;
+        if (!matchesSupportSubtypeFilter(variant, supportCategory)) return false;
+
         if (color !== 'all' && !variant.colors.includes(color)) return false;
 
         if (editionAvail !== 'all') {
@@ -193,6 +225,9 @@ export function MarketExplorer({
           if (editionAvail === 'both' && !(hasJp && hasEn)) return false;
           if (editionAvail === 'jp-only' && !(hasJp && !hasEn)) return false;
           if (editionAvail === 'en-only' && !(hasEn && !hasJp)) return false;
+          if (editionAvail === 'unreleased' && hasJp && hasEn) return false;
+          if (editionAvail === 'unreleased-en' && !(hasJp && !hasEn)) return false;
+          if (editionAvail === 'unreleased-jp' && !(hasEn && !hasJp)) return false;
         }
 
         if (marketFilter === 'priced' && prices.primaryIdr === null) return false;
@@ -261,9 +296,9 @@ export function MarketExplorer({
         }
         case 'spread-desc':
           return Math.abs(b.prices.spreadPct ?? -1) - Math.abs(a.prices.spreadPct ?? -1);
-        case 'number-asc':
+        case 'number-rarity':
         default:
-          return a.variant.cardNumber.localeCompare(b.variant.cardNumber);
+          return compareCardsByNumberThenRarity(a.variant, b.variant);
       }
     });
 
@@ -275,6 +310,8 @@ export function MarketExplorer({
     setCode,
     rarity,
     cardType,
+    holomemBloom,
+    supportCategory,
     color,
     editionAvail,
     marketFilter,
@@ -291,6 +328,8 @@ export function MarketExplorer({
     setCode !== 'all' ||
     rarity !== 'all' ||
     cardType !== 'all' ||
+    holomemBloom !== 'all' ||
+    supportCategory !== 'all' ||
     color !== 'all' ||
     editionAvail !== 'all' ||
     ownership !== 'all' ||
@@ -301,6 +340,8 @@ export function MarketExplorer({
     setSetCode('all');
     setRarity('all');
     setCardType('all');
+    setHolomemBloom('all');
+    setSupportCategory('all');
     setColor('all');
     setEditionAvail('all');
     setOwnership('all');
@@ -313,70 +354,135 @@ export function MarketExplorer({
       {/* Header & Search */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         <div>
-          <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
-            Market Price Catalog
-          </h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-            Showing {filtered.length.toLocaleString()} of {variants.length.toLocaleString()} variants
-            <span className="mx-1.5">·</span>
-            JP ×{rates.jpRate} / US ×{rates.usRate.toLocaleString('id-ID')}
+          <div className="flex flex-wrap items-center gap-3">
+            <h1 className="font-display text-2xl font-bold text-slate-950 dark:text-white">
+              {explorerTab === 'catalog' ? 'Market Price Catalog' : 'Set Completion & Master Sets'}
+            </h1>
+            <div
+              role="tablist"
+              aria-label="Market view mode"
+              className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-0.5 text-xs"
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={explorerTab === 'catalog'}
+                onClick={() => setExplorerTab('catalog')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors cursor-pointer ${
+                  explorerTab === 'catalog'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <Store className="h-3.5 w-3.5" />
+                <span>Catalog</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={explorerTab === 'sets'}
+                onClick={() => setExplorerTab('sets')}
+                className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 font-semibold transition-colors cursor-pointer ${
+                  explorerTab === 'sets'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                }`}
+              >
+                <CheckSquare className="h-3.5 w-3.5" />
+                <span>Set Tracker</span>
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-1 font-mono tabular-nums">
+            {explorerTab === 'catalog' ? (
+              <>
+                Showing {filtered.length.toLocaleString()} of {variants.length.toLocaleString()} variants
+                <span className="mx-1.5">·</span>
+                JP ×{rates.jpRate} / US ×{rates.usRate.toLocaleString('id-ID')}
+              </>
+            ) : (
+              <>
+                Tracking {products.length} sets · Excludes Sold &amp; Support Staples
+                <span className="mx-1.5">·</span>
+                JP ×{rates.jpRate} / US ×{rates.usRate.toLocaleString('id-ID')}
+              </>
+            )}
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
-          <div className="relative flex-1 sm:w-80">
-            <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setVisibleCount(PAGE_SIZE);
-              }}
-              placeholder="Search name, JP name, hBP01-001, #Gen 3..."
-              aria-label="Search cards"
-              className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-9 pr-8 text-sm text-slate-950 dark:text-white placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-            />
-            {query && (
+        {explorerTab === 'catalog' && (
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="relative flex-1 sm:w-80">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={query}
+                onChange={(e) => {
+                  setQuery(e.target.value);
+                  setVisibleCount(PAGE_SIZE);
+                }}
+                placeholder="Search name, JP name, hBP01-001, #Gen 3..."
+                aria-label="Search cards"
+                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-9 pr-8 text-sm text-slate-950 dark:text-white placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+              />
+              {query && (
+                <button
+                  type="button"
+                  onClick={() => setQuery('')}
+                  aria-label="Clear search"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1">
               <button
                 type="button"
-                onClick={() => setQuery('')}
-                aria-label="Clear search"
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                onClick={() => setViewMode('grid')}
+                aria-label="Card grid view"
+                className={`rounded-md p-1.5 transition-colors cursor-pointer ${
+                  viewMode === 'grid'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
               >
-                <X className="h-4 w-4" />
+                <LayoutGrid className="h-4 w-4" />
               </button>
-            )}
+              <button
+                type="button"
+                onClick={() => setViewMode('table')}
+                aria-label="Compact price table view"
+                className={`rounded-md p-1.5 transition-colors cursor-pointer ${
+                  viewMode === 'table'
+                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                <List className="h-4 w-4" />
+              </button>
+            </div>
           </div>
-
-          <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1">
-            <button
-              type="button"
-              onClick={() => setViewMode('grid')}
-              aria-label="Card grid view"
-              className={`rounded-md p-1.5 transition-colors cursor-pointer ${
-                viewMode === 'grid'
-                  ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <LayoutGrid className="h-4 w-4" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode('table')}
-              aria-label="Compact price table view"
-              className={`rounded-md p-1.5 transition-colors cursor-pointer ${
-                viewMode === 'table'
-                  ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
-                  : 'text-slate-500 dark:text-slate-400'
-              }`}
-            >
-              <List className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
+        )}
       </div>
+
+      {explorerTab === 'sets' ? (
+        <SetTrackerView
+          variants={variants}
+          products={products}
+          rates={rates}
+          preferredLang={preferredLang}
+          ownedCountsByVariant={ownedCountsByVariant}
+          wishlistCountsByVariant={wishlistCountsByVariant}
+          initialSetCode={setCode}
+          onSelectCard={onSelectCard}
+          onSetPortfolioQuantity={onSetPortfolioQuantity}
+          onToggleWishlist={onToggleWishlist}
+          onWishlistAllMissing={onWishlistAllMissing}
+        />
+      ) : (
+        <>
 
       {/* Filter Toolbar */}
       <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3">
@@ -407,6 +513,7 @@ export function MarketExplorer({
           className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-sky-500 focus:outline-none"
         >
           <option value="all">All Rarities</option>
+          <option value="no-alt-art">No Alternate Art (Base Art Only)</option>
           {RARITY_ORDER.map((r) => (
             <option key={r} value={r}>
               {r}
@@ -429,6 +536,46 @@ export function MarketExplorer({
           <option value="support">Support</option>
           <option value="cheer">Cheer</option>
         </select>
+
+        {cardType === 'holomem' && (
+          <select
+            aria-label="Filter by Holomem Bloom Level"
+            value={holomemBloom}
+            onChange={(e) => {
+              setHolomemBloom(e.target.value as typeof holomemBloom);
+              setVisibleCount(PAGE_SIZE);
+            }}
+            className="rounded-lg border border-sky-300 dark:border-sky-600/60 bg-sky-50 dark:bg-sky-950/40 px-3 py-1.5 text-xs font-semibold text-sky-800 dark:text-sky-300 focus:border-sky-500 focus:outline-none"
+          >
+            <option value="all">All Bloom Levels</option>
+            <option value="debut">Debut</option>
+            <option value="1st">1st Bloom</option>
+            <option value="2nd">2nd Bloom</option>
+            <option value="buzz">Buzz</option>
+            <option value="spot">Spot</option>
+          </select>
+        )}
+
+        {cardType === 'support' && (
+          <select
+            aria-label="Filter by Support Subtype"
+            value={supportCategory}
+            onChange={(e) => {
+              setSupportCategory(e.target.value as typeof supportCategory);
+              setVisibleCount(PAGE_SIZE);
+            }}
+            className="rounded-lg border border-emerald-300 dark:border-emerald-600/60 bg-emerald-50 dark:bg-emerald-950/40 px-3 py-1.5 text-xs font-semibold text-emerald-800 dark:text-emerald-300 focus:border-emerald-500 focus:outline-none"
+          >
+            <option value="all">All Support Types</option>
+            <option value="fan">Fan</option>
+            <option value="mascot">Mascot</option>
+            <option value="event">Event</option>
+            <option value="tool">Tool</option>
+            <option value="item">Item</option>
+            <option value="staff">Staff</option>
+            <option value="limited">Limited</option>
+          </select>
+        )}
 
         <select
           aria-label="Filter by color"
@@ -453,10 +600,16 @@ export function MarketExplorer({
           onChange={(e) => {
             const nextVal = e.target.value as typeof editionAvail;
             setEditionAvail(nextVal);
-            if ((nextVal === 'jp' || nextVal === 'jp-only') && (sortBy === 'en-price-desc' || sortBy === 'en-price-asc')) {
+            if (
+              (nextVal === 'jp' || nextVal === 'jp-only' || nextVal === 'unreleased-en') &&
+              (sortBy === 'en-price-desc' || sortBy === 'en-price-asc')
+            ) {
               setSortBy(sortBy === 'en-price-desc' ? 'jp-price-desc' : 'jp-price-asc');
               setMarketFilter('jp');
-            } else if ((nextVal === 'en' || nextVal === 'en-only') && (sortBy === 'jp-price-desc' || sortBy === 'jp-price-asc')) {
+            } else if (
+              (nextVal === 'en' || nextVal === 'en-only' || nextVal === 'unreleased-jp') &&
+              (sortBy === 'jp-price-desc' || sortBy === 'jp-price-asc')
+            ) {
               setSortBy(sortBy === 'jp-price-desc' ? 'en-price-desc' : 'en-price-asc');
               setMarketFilter('us');
             }
@@ -470,6 +623,9 @@ export function MarketExplorer({
           <option value="both">Released in Both JP &amp; EN</option>
           <option value="jp-only">JP Exclusive Only</option>
           <option value="en-only">EN Exclusive Only</option>
+          <option value="unreleased">Unreleased (JP or EN Pending)</option>
+          <option value="unreleased-en">Unreleased in EN (JP Only / Pending EN)</option>
+          <option value="unreleased-jp">Unreleased in JP (EN Only / Pending JP)</option>
         </select>
 
         <select
@@ -527,6 +683,7 @@ export function MarketExplorer({
             onChange={(e) => handleSortChange(e.target.value as SortOption)}
             className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
           >
+            <option value="number-rarity">Card Number → Rarity</option>
             <option value="price-desc">Price (Active IDR): High → Low</option>
             <option value="price-asc">Price (Active IDR): Low → High</option>
             <option value="jp-price-desc">JP → IDR Price: High → Low</option>
@@ -600,131 +757,10 @@ export function MarketExplorer({
                     className="h-full w-full transition-transform duration-200 group-hover:scale-[1.03]"
                   />
 
-                  {/* Top-Left: High-Visibility Rarity + Active Art Language */}
-                  <div className="pointer-events-none absolute left-2 top-2 flex flex-col items-start gap-1">
+                  {/* Bottom-Right: Rarity + Edition Flag */}
+                  <div className="pointer-events-none absolute right-2 bottom-2 flex items-center gap-1">
                     <RarityBadge rarity={variant.rarity} size="sm" variant="solid" />
                     <EditionBadge edition={displayedArtEd} size="xs" variant="solid" />
-                  </div>
-
-                  {/* Top-Right: Quick Wishlist & Inline Portfolio Amount Stepper */}
-                  <div
-                    className="absolute right-2 top-2 flex items-center gap-1"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    <button
-                      type="button"
-                      disabled={!isWished && !canAddVariant}
-                      aria-label={
-                        isWished
-                          ? `Wishlisted (${wishCount}) — click to toggle`
-                          : canAddVariant
-                            ? `Add ${actionEdition} to wishlist`
-                            : unavailableReason
-                      }
-                      title={!isWished && !canAddVariant ? unavailableReason : wishSplitTitle}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        if (!isWished && !canAddVariant) return;
-                        onToggleWishlist(variant, actionEdition);
-                      }}
-                      className={`flex h-7 w-7 items-center justify-center rounded-md backdrop-blur-md transition-colors ${
-                        isWished
-                          ? 'bg-rose-500 text-white shadow-sm cursor-pointer'
-                          : !canAddVariant
-                            ? 'bg-slate-950/45 text-slate-400 opacity-50 cursor-not-allowed'
-                            : 'bg-slate-950/65 text-white hover:bg-slate-950/90 cursor-pointer'
-                      }`}
-                    >
-                      <Heart className={`h-3.5 w-3.5 ${isWished ? 'fill-current' : ''}`} />
-                    </button>
-                    {isOwned ? (
-                      <div
-                        title={ownedSplitTitle}
-                        className="inline-flex h-7 items-center rounded-md bg-emerald-600/95 text-white shadow-sm backdrop-blur-md overflow-hidden"
-                      >
-                        <button
-                          type="button"
-                          aria-label={`Decrease owned copies of ${variant.nameEn}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSetPortfolioQuantity(
-                              variant,
-                              Math.max(0, ownedCount - 1),
-                              actionEdition
-                            );
-                          }}
-                          className="flex h-7 w-6 items-center justify-center hover:bg-emerald-700 transition-colors cursor-pointer"
-                        >
-                          <Minus className="h-3 w-3" />
-                        </button>
-                        <input
-                          type="number"
-                          min={0}
-                          max={999}
-                          aria-label={`Owned amount of ${variant.nameEn}`}
-                          value={ownedCount}
-                          onClick={(e) => e.stopPropagation()}
-                          onChange={(e) => {
-                            const raw = e.target.value;
-                            if (raw === '') {
-                              onSetPortfolioQuantity(variant, 0, actionEdition);
-                              return;
-                            }
-                            const parsed = Math.max(0, Math.min(999, Math.floor(Number(raw))));
-                            if (Number.isFinite(parsed)) {
-                              if (parsed > ownedCount && !canAddVariant) return;
-                              onSetPortfolioQuantity(variant, parsed, actionEdition);
-                            }
-                          }}
-                          className="w-7 bg-transparent text-center font-mono text-[11px] font-bold tabular-nums text-white focus:outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
-                        />
-                        <button
-                          type="button"
-                          disabled={!canAddVariant}
-                          title={!canAddVariant ? unavailableReason : undefined}
-                          aria-label={`Increase owned copies of ${variant.nameEn}`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            if (!canAddVariant) return;
-                            onSetPortfolioQuantity(
-                              variant,
-                              Math.min(999, ownedCount + 1),
-                              actionEdition
-                            );
-                          }}
-                          className="flex h-7 w-6 items-center justify-center hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
-                        >
-                          <Plus className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!canAddVariant}
-                        aria-label={
-                          canAddVariant
-                            ? `Set owned amount for ${variant.nameEn} (${actionEdition}) to 1`
-                            : unavailableReason
-                        }
-                        title={
-                          canAddVariant
-                            ? `Add 1 ${actionEdition} copy to portfolio (then edit amount inline)`
-                            : unavailableReason
-                        }
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (!canAddVariant) return;
-                          onSetPortfolioQuantity(variant, 1, actionEdition);
-                        }}
-                        className={`flex h-7 w-7 items-center justify-center rounded-md backdrop-blur-md transition-colors ${
-                          canAddVariant
-                            ? 'bg-slate-950/65 text-white hover:bg-sky-600 cursor-pointer'
-                            : 'bg-slate-950/45 text-slate-400 opacity-50 cursor-not-allowed'
-                        }`}
-                      >
-                        <Plus className="h-3.5 w-3.5" />
-                      </button>
-                    )}
                   </div>
                 </div>
 
@@ -851,17 +887,35 @@ export function MarketExplorer({
                           </button>
                         </div>
                       </div>
-                      <div
-                        title={wishSplitTitle}
-                        className={`flex items-center justify-between rounded-md border px-1.5 py-0.5 ${
+                      <button
+                        type="button"
+                        disabled={!isWished && !canAddVariant}
+                        title={!isWished && !canAddVariant ? unavailableReason : wishSplitTitle}
+                        aria-label={
                           isWished
-                            ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold'
-                            : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
+                            ? `Wishlisted (${wishCount}) — click to toggle`
+                            : canAddVariant
+                              ? `Add ${actionEdition} to wishlist`
+                              : unavailableReason
+                        }
+                        onClick={() => {
+                          if (!isWished && !canAddVariant) return;
+                          onToggleWishlist(variant, actionEdition);
+                        }}
+                        className={`flex items-center justify-between rounded-md border px-1.5 py-0.5 transition-colors ${
+                          isWished
+                            ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold hover:bg-rose-500/15 cursor-pointer'
+                            : !canAddVariant
+                              ? 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 opacity-50 cursor-not-allowed'
+                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-300 cursor-pointer'
                         }`}
                       >
-                        <span>Wish</span>
+                        <span className="inline-flex items-center gap-1">
+                          <Heart className={`h-2.5 w-2.5 ${isWished ? 'fill-current' : ''}`} />
+                          <span>Wish</span>
+                        </span>
                         <span>{wishCount}</span>
-                      </div>
+                      </button>
                     </div>
                   </div>
                 </div>
@@ -1157,6 +1211,8 @@ export function MarketExplorer({
             Load More ({(filtered.length - visibleCount).toLocaleString()} remaining)
           </button>
         </div>
+      )}
+        </>
       )}
     </div>
   );

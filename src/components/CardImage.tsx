@@ -7,6 +7,7 @@ import {
   getCachedCardImageObjectUrl,
   getProxyImageUrl,
 } from '../utils/offlineImages';
+import { getCardFoilTier } from '../utils/foil';
 import { RarityBadge } from './CardBadges';
 
 interface CardImageProps {
@@ -16,6 +17,8 @@ interface CardImageProps {
   compact?: boolean;
   /** Force immediate load even if manual image load mode is enabled (ignored when image mode is 'none' or gate is active) */
   forceLoad?: boolean;
+  /** Render metallic/holographic foil sheen overlay for foil rarities (defaults to true) */
+  showFoil?: boolean;
 }
 
 interface ImageAttempt {
@@ -30,7 +33,13 @@ export function CardImage({
   className = '',
   compact = false,
   forceLoad = false,
+  showFoil = true,
 }: CardImageProps) {
+  const foilTier = showFoil ? getCardFoilTier(variant) : 'none';
+  const foilOverlayClass =
+    foilTier === 'none'
+      ? ''
+      : `foil-layer foil-${foilTier}${compact ? ' foil-compact' : ''}`;
   const {
     imageLoadMode,
     imageQuality,
@@ -338,6 +347,7 @@ export function CardImage({
           onError={blobSrc ? undefined : handleError}
           className="h-full w-full object-cover"
         />
+        {foilOverlayClass && <div aria-hidden="true" className={foilOverlayClass} />}
         {compact ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-1">
             <div className="rounded bg-slate-950/45 backdrop-blur-[1px] border border-white/20 px-1 py-0.5 text-center text-[8px] font-bold leading-tight text-amber-200 tracking-tight drop-shadow-[0_1px_1px_rgba(0,0,0,0.8)]">
@@ -361,14 +371,17 @@ export function CardImage({
   }
 
   return (
-    <img
-      src={resolvedSrc}
-      alt={`${variant.nameEn} (${variant.cardNumber} ${variant.rarity})`}
-      referrerPolicy="no-referrer"
-      loading="lazy"
-      decoding="async"
-      onError={blobSrc ? undefined : handleError}
-      className={`object-cover bg-slate-200 dark:bg-slate-900 ${className}`}
-    />
+    <div className={`relative overflow-hidden bg-slate-200 dark:bg-slate-900 ${className}`}>
+      <img
+        src={resolvedSrc}
+        alt={`${variant.nameEn} (${variant.cardNumber} ${variant.rarity})`}
+        referrerPolicy="no-referrer"
+        loading="lazy"
+        decoding="async"
+        onError={blobSrc ? undefined : handleError}
+        className="h-full w-full object-cover"
+      />
+      {foilOverlayClass && <div aria-hidden="true" className={foilOverlayClass} />}
+    </div>
   );
 }

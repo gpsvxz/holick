@@ -91,31 +91,42 @@ export type CardCondition = 'Raw NM' | 'Raw LP' | 'PSA 10' | 'PSA 9' | 'BGS 9.5'
 
 export const DEFAULT_FOLDER_ID = 'unfoldered';
 export const SOLD_FOLDER_ID = 'sold';
+export const STAPLES_FOLDER_ID = 'support_staples';
 
 export function isDefaultFolderId(folderId: string): boolean {
-  return folderId === DEFAULT_FOLDER_ID || folderId === SOLD_FOLDER_ID;
+  return folderId === DEFAULT_FOLDER_ID || folderId === SOLD_FOLDER_ID || folderId === STAPLES_FOLDER_ID;
 }
 
 export type PortfolioViewMode = 'grid' | 'binder' | 'compact' | 'list' | 'table';
 
+export type PortfolioCardSortMode = 'number-rarity' | 'manual' | 'value-desc' | 'value-asc' | 'name-asc';
+
 export interface PortfolioFolder {
   id: string;
+  ownerId?: string;
   name: string;
   /** true = Pile of Cards mode, false = Deck Mode (Oshi / Holomem / Support / Cheer) */
   isPile: boolean;
   isDefault?: boolean;
+  parentId?: string | null;
+  sortOrder?: number;
+  cardSortMode?: PortfolioCardSortMode;
+  excludeFromValuation?: boolean;
+  importedFolderIds?: string[];
   createdAt: string;
+  updatedAt?: string;
 }
 
 export interface PortfolioItem {
   id: string;
   variantId: string;
   edition: CardEdition;
-  condition: CardCondition;
+  condition?: CardCondition | string;
   quantity: number;
   buyPriceIdr: number;
   folderId: string;
   binder: string;
+  sortOrder?: number;
   addedAt: string;
   notes?: string;
 }
@@ -126,9 +137,10 @@ export interface WishlistItem {
   /** Each wishlist entry belongs to a single folder so the same card can be tracked independently across folders */
   folderId: string;
   edition: CardEdition;
-  /** Desired number of copies to acquire (1..50), e.g. 4x Holomem or 20x Cheer to finish a deck */
+  /** Desired number of copies to acquire (1..50) */
   quantity: number;
   targetPriceIdr: number | null;
+  sortOrder?: number;
   addedAt: string;
   notes?: string;
 }

@@ -15,10 +15,12 @@ import {
   LogIn,
   MapPin,
   MessageCircle,
+  PackageCheck,
   Pencil,
   Plus,
   RotateCcw,
   Search,
+  Sparkles,
   Trash2,
   Truck,
   User,
@@ -28,6 +30,7 @@ import {
 } from 'lucide-react';
 import {
   SOLD_FOLDER_ID,
+  STAPLES_FOLDER_ID,
   type AuthUserInfo,
   type CardEdition,
   type CardVariant,
@@ -294,6 +297,8 @@ export function TradeBoardView({
   const [filterType, setFilterType] = useState<'ALL' | TradeType>('ALL');
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [editionFilter, setEditionFilter] = useState<'ALL' | CardEdition>('ALL');
+  const [matchFilter, setMatchFilter] = useState<'ALL' | 'WISHLIST_HITS' | 'BUYER_HITS'>('ALL');
+  const [surplusExpanded, setSurplusExpanded] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
   const [editingListingId, setEditingListingId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -415,7 +420,7 @@ export function TradeBoardView({
   const ownedQtyByVariant = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of portfolio) {
-      if (p.folderId === SOLD_FOLDER_ID) continue;
+      if (p.folderId === SOLD_FOLDER_ID || p.folderId === STAPLES_FOLDER_ID) continue;
       map.set(p.variantId, (map.get(p.variantId) || 0) + Math.max(1, p.quantity || 1));
     }
     return map;
@@ -428,6 +433,189 @@ export function TradeBoardView({
     }
     return map;
   }, [wishlist]);
+
+  const wishlistQtyByCardNumber = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const w of wishlist) {
+      const v = variantMap.get(w.variantId);
+      if (!v) continue;
+      const code = v.cardNumber.trim().toUpperCase();
+      map.set(code, (map.get(code) || 0) + Math.max(1, w.quantity || 1));
+    }
+    return map;
+  }, [wishlist, variantMap]);
+
+  // Identify Surplus copies (> 4 per cardNumber, excluding Cheer, Sold, and Support Staples)
+  const surplusEntries = useMemo(() => {
+    const byCode = new Map<
+      string,
+      {
+        totalQty: number;
+        items: Array<{ variant: CardVariant; edition: CardEdition; qty: number }>;
+      }
+    >();
+    for (const p of portfolio) {
+      if (p.folderId === SOLD_FOLDER_ID || p.folderId === STAPLES_FOLDER_ID) continue;
+      const v = variantMap.get(p.variantId);
+      if (!v || v.cardType === 'cheer' || v.isCheer) continue;
+      const code = v.cardNumber.trim().toUpperCase();
+      const qty = Math.max(1, p.quantity || 1);
+      const bucket = byCode.get(code) || { totalQty: 0, items: [] };
+      bucket.totalQty += qty;
+      const existing = bucket.items.find(
+        (it) => it.variant.id === v.id && it.edition === p.edition
+      );
+      if (existing) existing.qty += qty;
+      else bucket.items.push({ variant: v, edition: p.edition, qty });
+      byCode.set(code, bucket);
+    }
+
+    const result: Array<{
+      variant: CardVariant;
+      edition: CardEdition;
+      ownedQty: number;
+      surplusQty: number;
+      marketUnitIdr: number;
+    }> = [];
+
+    for (const bucket of byCode.values()) {
+      if (bucket.totalQty <= 4) continue;
+      let surplusLeft = bucket.totalQty - 4;
+      // Prefer listing lower/duplicate quantities first, keeping 4 playset copies
+      const sorted = [...bucket.items].sort((a, b) => b.qty - a.qty);
+      for (const entry of sorted) {
+        if (surplusLeft <= 0) break;
+        const take = Math.min(entry.qty, surplusLeft);
+        if (take > 0) {
+          const price = computeVariantPrices(entry.variant, rates, entry.edition);
+          result.push({
+            variant: entry.variant,
+            edition: entry.edition,
+            ownedQty: bucket.totalQty,
+            surplusQty: take,
+            marketUnitIdr: Math.max(0, Math.round(price.primaryIdr ?? 0)),
+          });
+          surplusLeft -= take;
+        }
+      }
+    }
+    return result.sort((a, b) => b.marketUnitIdr * b.surplusQty - a.marketUnitIdr * a.surplusQty);
+  }, [portfolio, variantMap, rates]);
+
+  const surplusByVariant = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const s of surplusEntries) {
+      map.set(s.variant.id, (map.get(s.variant.id) || 0) + s.surplusQty);
+    }
+    return map;
+  }, [surplusEntries]);
+
+  // Cross-reference active community listings against Collector Wishlist Needs & Owned/Surplus Cards
+  const listingMatchMap = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        wishlistHits: Array<{
+          variant: CardVariant;
+          wantedQty: number;
+          offeredQty: number;
+          exactVariant: boolean;
+        }>;
+        ownedHits: Array<{
+          variant: CardVariant;
+          ownedQty: number;
+          surplusQty: number;
+          wantedQty: number;
+        }>;
+      }
+    >();
+
+    for (const l of listings) {
+      const wishlistHits: Array<{
+        variant: CardVariant;
+        wantedQty: number;
+        offeredQty: number;
+        exactVariant: boolean;
+      }> = [];
+      const ownedHits: Array<{
+        variant: CardVariant;
+        ownedQty: number;
+        surplusQty: number;
+        wantedQty: number;
+      }> = [];
+
+      // Offers the collector might need (WTS, GIVEAWAY, or offering side of WTT)
+      if (l.type === 'WTS' || l.type === 'GIVEAWAY' || l.type === 'WTT') {
+        for (const it of l.items) {
+          const v = variantMap.get(it.variantId);
+          if (!v) continue;
+          const exactWish = wishlistQtyByVariant.get(it.variantId) || 0;
+          const codeWish = wishlistQtyByCardNumber.get(v.cardNumber.trim().toUpperCase()) || 0;
+          const wantedQty = exactWish > 0 ? exactWish : codeWish;
+          if (wantedQty > 0) {
+            wishlistHits.push({
+              variant: v,
+              wantedQty,
+              offeredQty: it.quantity,
+              exactVariant: exactWish > 0,
+            });
+          }
+        }
+      }
+
+      // Wants the collector might be able to supply (WTB items, or WTT wantItems)
+      const buyerTargets =
+        l.type === 'WTB'
+          ? l.items
+          : l.type === 'WTT' && Array.isArray(l.wantItems)
+          ? l.wantItems
+          : [];
+      for (const it of buyerTargets) {
+        const v = variantMap.get(it.variantId);
+        if (!v) continue;
+        const ownedQty = ownedQtyByVariant.get(it.variantId) || 0;
+        if (ownedQty > 0) {
+          ownedHits.push({
+            variant: v,
+            ownedQty,
+            surplusQty: surplusByVariant.get(it.variantId) || 0,
+            wantedQty: it.quantity,
+          });
+        }
+      }
+
+      map.set(l.id, { wishlistHits, ownedHits });
+    }
+    return map;
+  }, [
+    listings,
+    variantMap,
+    wishlistQtyByVariant,
+    wishlistQtyByCardNumber,
+    ownedQtyByVariant,
+    surplusByVariant,
+  ]);
+
+  const smartMatchStats = useMemo(() => {
+    let wishlistListingCount = 0;
+    let buyerListingCount = 0;
+    for (const l of listings) {
+      const isMine =
+        l.ownerId === 'local_guest' ||
+        l.ownerId === guestOwnerId ||
+        Boolean(authUser && l.ownerId === authUser.uid);
+      if (isMine) continue;
+      const m = listingMatchMap.get(l.id);
+      if (!m) continue;
+      if (m.wishlistHits.length > 0) wishlistListingCount += 1;
+      if (m.ownedHits.length > 0) buyerListingCount += 1;
+    }
+    return {
+      wishlistListingCount,
+      buyerListingCount,
+      surplusCopiesTotal: surplusEntries.reduce((s, r) => s + r.surplusQty, 0),
+    };
+  }, [listings, listingMatchMap, surplusEntries, authUser, guestOwnerId]);
 
   const allSearchMatches = useMemo(() => {
     if (!cardDropdownOpen && !cardSearch.trim()) return [];
@@ -735,11 +923,11 @@ export function TradeBoardView({
   const filteredListings = useMemo(() => {
     const source = accountScope === 'CLOSED' ? closedListings : listings;
     return source.filter((l) => {
+      const isMine =
+        l.ownerId === 'local_guest' ||
+        l.ownerId === guestOwnerId ||
+        Boolean(authUser && l.ownerId === authUser.uid);
       if (accountScope !== 'CLOSED') {
-        const isMine =
-          l.ownerId === 'local_guest' ||
-          l.ownerId === guestOwnerId ||
-          Boolean(authUser && l.ownerId === authUser.uid);
         if (accountScope === 'MINE' && !isMine) return false;
         if (accountScope === 'OTHERS' && isMine) return false;
       }
@@ -749,9 +937,30 @@ export function TradeBoardView({
         if (!methods.includes(paymentFilter)) return false;
       }
       if (editionFilter !== 'ALL' && l.edition !== editionFilter) return false;
+      if (accountScope !== 'CLOSED' && matchFilter !== 'ALL') {
+        if (isMine) return false;
+        const m = listingMatchMap.get(l.id);
+        if (matchFilter === 'WISHLIST_HITS' && (!m || m.wishlistHits.length === 0)) {
+          return false;
+        }
+        if (matchFilter === 'BUYER_HITS' && (!m || m.ownedHits.length === 0)) {
+          return false;
+        }
+      }
       return true;
     });
-  }, [listings, closedListings, accountScope, authUser, guestOwnerId, filterType, paymentFilter, editionFilter]);
+  }, [
+    listings,
+    closedListings,
+    accountScope,
+    authUser,
+    guestOwnerId,
+    filterType,
+    paymentFilter,
+    editionFilter,
+    matchFilter,
+    listingMatchMap,
+  ]);
 
   const addDraftCard = (variantId: string) => {
     setDraftItems((prev) => {
@@ -795,7 +1004,9 @@ export function TradeBoardView({
   };
 
   const loadFromPortfolio = () => {
-    const activeOwned = portfolio.filter((p) => p.folderId !== SOLD_FOLDER_ID);
+    const activeOwned = portfolio.filter(
+      (p) => p.folderId !== SOLD_FOLDER_ID && p.folderId !== STAPLES_FOLDER_ID
+    );
     const next: TradeListingItem[] = activeOwned.slice(0, 15).map((p) => ({
       variantId: p.variantId,
       quantity: Math.min(99, p.quantity),
@@ -806,6 +1017,31 @@ export function TradeBoardView({
     }));
     setDraftItems(next);
     setPriceRatePercent((cur) => computeAutoPercentFromItems(next, edition, cur));
+  };
+
+  const openSurplusWtsDraft = (subset = surplusEntries) => {
+    if (subset.length === 0) return;
+    const primaryEdition = subset[0].edition;
+    const next: TradeListingItem[] = subset.slice(0, 30).map((s) => ({
+      variantId: s.variant.id,
+      quantity: Math.min(99, s.surplusQty),
+      customUnitIdr: Math.max(
+        0,
+        Math.round((getMarketUnitIdr(s.variant.id, primaryEdition) * 100) / 100)
+      ),
+    }));
+    resetComposerForm();
+    setTradeType('WTS');
+    setEdition(primaryEdition);
+    setTitle(
+      `WTS Surplus Hololive OCG Singles (${next.reduce((sum, it) => sum + it.quantity, 0)} extra copies)`
+    );
+    setDraftItems(next);
+    setPriceRatePercent(100);
+    setComposerOpen(true);
+    setTimeout(() => {
+      composerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }, 60);
   };
 
   const loadFromWishlist = () => {
@@ -2677,7 +2913,162 @@ export function TradeBoardView({
             </button>
           ))}
         </div>
+
+        {/* Smart Trade Match Filter */}
+        {accountScope !== 'CLOSED' && (
+          <div className="flex items-center overflow-x-auto rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 text-xs max-w-full">
+            <button
+              type="button"
+              onClick={() => setMatchFilter('ALL')}
+              className={`rounded-md px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                matchFilter === 'ALL'
+                  ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                  : 'text-slate-500 dark:text-slate-400'
+              }`}
+            >
+              All Matches
+            </button>
+            <button
+              type="button"
+              onClick={() => setMatchFilter('WISHLIST_HITS')}
+              className={`rounded-md px-2.5 py-1.5 font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                matchFilter === 'WISHLIST_HITS'
+                  ? 'bg-rose-600 text-white shadow-xs'
+                  : 'text-rose-600 dark:text-rose-400'
+              }`}
+            >
+              Needs Match ({smartMatchStats.wishlistListingCount})
+            </button>
+            <button
+              type="button"
+              onClick={() => setMatchFilter('BUYER_HITS')}
+              className={`rounded-md px-2.5 py-1.5 font-semibold whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
+                matchFilter === 'BUYER_HITS'
+                  ? 'bg-emerald-600 text-white shadow-xs'
+                  : 'text-emerald-600 dark:text-emerald-400'
+              }`}
+            >
+              I Can Supply ({smartMatchStats.buyerListingCount})
+            </button>
+          </div>
+        )}
       </div>
+
+      {/* Smart Trade Matcher Summary & Surplus (>4 Copies) Quick Drawer */}
+      {accountScope !== 'CLOSED' &&
+        (smartMatchStats.wishlistListingCount > 0 ||
+          smartMatchStats.buyerListingCount > 0 ||
+          surplusEntries.length > 0) && (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-3.5 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-4 text-xs">
+                <span className="inline-flex items-center gap-1.5 font-display font-bold text-slate-950 dark:text-white">
+                  <Sparkles className="h-3.5 w-3.5 text-sky-500" />
+                  <span>Smart Trade Matcher</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMatchFilter((cur) =>
+                      cur === 'WISHLIST_HITS' ? 'ALL' : 'WISHLIST_HITS'
+                    )
+                  }
+                  className="font-mono text-[11px] tabular-nums text-rose-600 dark:text-rose-400 hover:underline cursor-pointer"
+                >
+                  {smartMatchStats.wishlistListingCount} posts offer your Wishlist
+                </button>
+                <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                  ·
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMatchFilter((cur) => (cur === 'BUYER_HITS' ? 'ALL' : 'BUYER_HITS'))
+                  }
+                  className="font-mono text-[11px] tabular-nums text-emerald-600 dark:text-emerald-400 hover:underline cursor-pointer"
+                >
+                  {smartMatchStats.buyerListingCount} buyers want cards you own
+                </button>
+                {surplusEntries.length > 0 && (
+                  <>
+                    <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
+                      ·
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setSurplusExpanded((v) => !v)}
+                      className="font-mono text-[11px] tabular-nums text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                    >
+                      {smartMatchStats.surplusCopiesTotal} surplus copies (&gt;4 playset)
+                    </button>
+                  </>
+                )}
+              </div>
+
+              {surplusEntries.length > 0 && (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSurplusExpanded((v) => !v)}
+                    className="rounded-lg border border-slate-300 dark:border-slate-700 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    {surplusExpanded ? 'Hide Surplus' : `View Surplus (${surplusEntries.length})`}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => openSurplusWtsDraft(surplusEntries)}
+                    className="inline-flex items-center gap-1 rounded-lg bg-sky-600 hover:bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                  >
+                    <PackageCheck className="h-3.5 w-3.5" />
+                    <span>Draft WTS from Surplus</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {surplusExpanded && surplusEntries.length > 0 && (
+              <div className="border-t border-slate-100 dark:border-slate-800 pt-3">
+                <div className="mb-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>
+                    Extra non-Cheer copies beyond a 4-card playset (excludes Sold &amp; Support Staples):
+                  </span>
+                  <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
+                    Est. Surplus Value:{' '}
+                    {formatIdr(
+                      surplusEntries.reduce((s, r) => s + r.marketUnitIdr * r.surplusQty, 0)
+                    )}
+                  </span>
+                </div>
+                <div className="flex gap-2 overflow-x-auto pb-1">
+                  {surplusEntries.slice(0, 12).map((s) => (
+                    <button
+                      key={`${s.variant.id}-${s.edition}`}
+                      type="button"
+                      onClick={() => openSurplusWtsDraft([s])}
+                      title={`Owned ×${s.ownedQty} (${s.surplusQty} surplus) — click to draft WTS`}
+                      className="flex items-center gap-2 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 px-2.5 py-1.5 text-left text-xs hover:border-sky-500 transition-colors shrink-0 cursor-pointer"
+                    >
+                      <CardImage
+                        variant={s.variant}
+                        preferredLang={s.edition === 'EN' ? 'en' : preferredLang}
+                        compact
+                        className="h-9 w-6 rounded-[2px] shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="max-w-[130px] truncate font-semibold text-slate-900 dark:text-white text-[11px]">
+                          {s.variant.nameEn}
+                        </div>
+                        <div className="font-mono text-[10px] text-slate-500 tabular-nums">
+                          {s.variant.rarity} · +{s.surplusQty} extra · {formatIdr(s.marketUnitIdr)}
+                        </div>
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
 
       {/* Closed History 3-Month Retention Banner */}
       {accountScope === 'CLOSED' && (
@@ -3091,6 +3482,58 @@ export function TradeBoardView({
                       </div>
                     </div>
                   )}
+                  {/* Smart Wishlist / Owned Surplus Match Highlight */}
+                  {(() => {
+                    if (isMine || listing.status === 'closed') return null;
+                    const match = listingMatchMap.get(listing.id);
+                    if (!match || (match.wishlistHits.length === 0 && match.ownedHits.length === 0)) {
+                      return null;
+                    }
+                    return (
+                      <div className="space-y-1.5 rounded-lg border border-sky-500/30 bg-sky-500/[0.05] dark:bg-sky-500/[0.08] px-3 py-2 text-[11px]">
+                        {match.wishlistHits.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-rose-700 dark:text-rose-300">
+                            <span className="font-semibold">
+                              Matches your Wishlist ({match.wishlistHits.length}):
+                            </span>
+                            <span className="font-mono text-slate-700 dark:text-slate-200">
+                              {match.wishlistHits
+                                .slice(0, 3)
+                                .map(
+                                  (h) =>
+                                    `${h.variant.nameEn} (${h.variant.rarity} · need ×${h.wantedQty})`
+                                )
+                                .join(', ')}
+                              {match.wishlistHits.length > 3
+                                ? ` +${match.wishlistHits.length - 3} more`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+                        {match.ownedHits.length > 0 && (
+                          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-emerald-700 dark:text-emerald-300">
+                            <span className="font-semibold">
+                              You can supply ({match.ownedHits.length}):
+                            </span>
+                            <span className="font-mono text-slate-700 dark:text-slate-200">
+                              {match.ownedHits
+                                .slice(0, 3)
+                                .map(
+                                  (h) =>
+                                    `${h.variant.nameEn} (own ×${h.ownedQty}${
+                                      h.surplusQty > 0 ? `, +${h.surplusQty} surplus` : ''
+                                    })`
+                                )
+                                .join(', ')}
+                              {match.ownedHits.length > 3
+                                ? ` +${match.ownedHits.length - 3} more`
+                                : ''}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })()}
                 </div>
 
                 {/* Footer Actions */}

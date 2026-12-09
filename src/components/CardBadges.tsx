@@ -1,3 +1,4 @@
+import { useId } from 'react';
 import type { CardEdition, CardVariant } from '../types';
 
 export type RarityBadgeSize = 'xs' | 'sm' | 'md';
@@ -123,6 +124,90 @@ const SIZE_CLASSES: Record<RarityBadgeSize, string> = {
   md: 'px-2 py-1 text-xs leading-none',
 };
 
+const FLAG_SIZE_CLASSES: Record<RarityBadgeSize, string> = {
+  xs: 'h-3.5 w-[21px]',
+  sm: 'h-4 w-6',
+  md: 'h-[18px] w-[27px]',
+};
+
+const INLINE_FLAG_SIZE_CLASSES: Record<RarityBadgeSize, string> = {
+  xs: 'h-3 w-[18px]',
+  sm: 'h-3.5 w-[21px]',
+  md: 'h-4 w-6',
+};
+
+export function JapanFlagIcon({ className = '' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 16"
+      aria-hidden="true"
+      className={`block shrink-0 ${className}`}
+    >
+      <rect width="24" height="16" fill="#FFFFFF" />
+      <circle cx="12" cy="8" r="4.6" fill="#BC002D" />
+    </svg>
+  );
+}
+
+export function UsUkFlagIcon({ className = '' }: { className?: string }) {
+  const uid = useId().replace(/:/g, '');
+  const ukClipId = `uk-half-${uid}`;
+  const usClipId = `us-half-${uid}`;
+  return (
+    <svg
+      viewBox="0 0 24 16"
+      aria-hidden="true"
+      className={`block shrink-0 ${className}`}
+    >
+      <defs>
+        <clipPath id={ukClipId}>
+          <polygon points="0,0 24,0 0,16" />
+        </clipPath>
+        <clipPath id={usClipId}>
+          <polygon points="24,0 24,16 0,16" />
+        </clipPath>
+      </defs>
+
+      {/* Top-Left Half: UK Union Jack */}
+      <g clipPath={`url(#${ukClipId})`}>
+        <rect width="24" height="16" fill="#012169" />
+        <path d="M0,0 L24,16 M24,0 L0,16" stroke="#FFFFFF" strokeWidth="3.2" />
+        <path d="M0,0 L24,16 M24,0 L0,16" stroke="#C8102E" strokeWidth="1.6" />
+        <path d="M12,0 L12,16 M0,8 L24,8" stroke="#FFFFFF" strokeWidth="4.2" />
+        <path d="M12,0 L12,16 M0,8 L24,8" stroke="#C8102E" strokeWidth="2.4" />
+      </g>
+
+      {/* Bottom-Right Half: US Stars & Stripes */}
+      <g clipPath={`url(#${usClipId})`}>
+        <rect width="24" height="16" fill="#FFFFFF" />
+        <rect y="0" width="24" height="2.3" fill="#B22234" />
+        <rect y="4.6" width="24" height="2.3" fill="#B22234" />
+        <rect y="9.2" width="24" height="2.3" fill="#B22234" />
+        <rect y="13.7" width="24" height="2.3" fill="#B22234" />
+        <rect x="13" y="8" width="11" height="8" fill="#3C3B6E" opacity="0.95" />
+        <circle cx="15.4" cy="10" r="0.65" fill="#FFFFFF" />
+        <circle cx="18.2" cy="10" r="0.65" fill="#FFFFFF" />
+        <circle cx="21" cy="10" r="0.65" fill="#FFFFFF" />
+        <circle cx="16.8" cy="12" r="0.65" fill="#FFFFFF" />
+        <circle cx="19.6" cy="12" r="0.65" fill="#FFFFFF" />
+        <circle cx="15.4" cy="14" r="0.65" fill="#FFFFFF" />
+        <circle cx="18.2" cy="14" r="0.65" fill="#FFFFFF" />
+        <circle cx="21" cy="14" r="0.65" fill="#FFFFFF" />
+      </g>
+
+      {/* Crisp Diagonal Split Line */}
+      <line
+        x1="24"
+        y1="0"
+        x2="0"
+        y2="16"
+        stroke="rgba(255,255,255,0.85)"
+        strokeWidth="0.9"
+      />
+    </svg>
+  );
+}
+
 export function RarityBadge({
   rarity,
   size = 'sm',
@@ -160,30 +245,49 @@ export function EditionBadge({
   className?: string;
 }) {
   const isJp = edition === 'JP' || edition === 'jp';
-  const code = isJp ? 'JP' : 'EN';
-  const palette = isJp
-    ? variant === 'solid'
-      ? 'bg-rose-600 text-white border-rose-300/80 shadow-sm'
-      : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/50'
-    : variant === 'solid'
-    ? 'bg-blue-600 text-white border-blue-300/80 shadow-sm'
-    : 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/50';
+  const titleText = isJp ? 'Japanese Edition (JP)' : 'English Edition (US/UK)';
 
-  const dotColor = isJp
-    ? variant === 'solid'
-      ? 'bg-white'
-      : 'bg-rose-500'
-    : variant === 'solid'
-    ? 'bg-sky-200'
-    : 'bg-blue-500';
+  if (label) {
+    const palette = isJp
+      ? variant === 'solid'
+        ? 'bg-rose-600 text-white border-rose-300/80 shadow-sm'
+        : 'bg-rose-500/15 text-rose-700 dark:text-rose-300 border-rose-500/50'
+      : variant === 'solid'
+      ? 'bg-blue-600 text-white border-blue-300/80 shadow-sm'
+      : 'bg-blue-500/15 text-blue-700 dark:text-blue-300 border-blue-500/50';
+
+    return (
+      <span
+        title={titleText}
+        className={`inline-flex items-center gap-1.5 rounded-md border font-mono font-extrabold tracking-wide uppercase whitespace-nowrap shrink-0 ${SIZE_CLASSES[size]} ${palette} ${className}`}
+      >
+        <span className="overflow-hidden rounded-[2px] border border-black/20 dark:border-white/25 shrink-0">
+          {isJp ? (
+            <JapanFlagIcon className={INLINE_FLAG_SIZE_CLASSES[size]} />
+          ) : (
+            <UsUkFlagIcon className={INLINE_FLAG_SIZE_CLASSES[size]} />
+          )}
+        </span>
+        <span>{label}</span>
+      </span>
+    );
+  }
 
   return (
     <span
-      title={isJp ? 'Japanese Edition (JP)' : 'English Edition (EN)'}
-      className={`inline-flex items-center gap-1 rounded-md border font-mono font-extrabold tracking-wide uppercase whitespace-nowrap shrink-0 ${SIZE_CLASSES[size]} ${palette} ${className}`}
+      title={titleText}
+      aria-label={titleText}
+      className={`inline-flex items-center justify-center overflow-hidden rounded-[3px] border shrink-0 ${
+        variant === 'solid'
+          ? 'border-white/80 dark:border-slate-200/80 shadow-sm shadow-black/40'
+          : 'border-slate-300 dark:border-slate-600/80 shadow-2xs'
+      } ${FLAG_SIZE_CLASSES[size]} ${className}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${dotColor}`} aria-hidden="true" />
-      <span>{label || code}</span>
+      {isJp ? (
+        <JapanFlagIcon className="h-full w-full" />
+      ) : (
+        <UsUkFlagIcon className="h-full w-full" />
+      )}
     </span>
   );
 }

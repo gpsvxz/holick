@@ -1,5 +1,5 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
-import { Clock, CloudUpload, Download, LogOut, RefreshCw, ShieldAlert, X } from 'lucide-react';
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Clock, CloudUpload, Download, LogOut, RefreshCw, RotateCcw, ShieldAlert, X } from 'lucide-react';
 import { isVariantAvailableInEdition } from './components/CardBadges';
 import { LoginLocalDataModal } from './components/LoginLocalDataModal';
 import { NetworkImageModal } from './components/NetworkImageModal';
@@ -9,7 +9,7 @@ import { StorageWarningModal } from './components/StorageWarningModal';
 import { TopNav } from './components/TopNav';
 import { useImageCache } from './context/ImageCacheContext';
 import { ADMIN_BOOTSTRAP_EMAIL } from './firebase';
-import { useHoloStore } from './store/useHoloStore';
+import { useHoloStore, type CollectionSnapshot } from './store/useHoloStore';
 import {
   DEFAULT_FOLDER_ID,
   type ActiveTab,
@@ -116,7 +116,15 @@ export default function App() {
   const [selectedVariant, setSelectedVariant] = useState<CardVariant | null>(null);
   const [marketInitialQuery, setMarketInitialQuery] = useState('');
   const [marketInitialSet, setMarketInitialSet] = useState('all');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toast, setToast] = useState<{
+    id: number;
+    message: string;
+    undoSnapshot?: CollectionSnapshot;
+    coalesceKey?: string;
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef(0);
+  const suppressUndoRef = useRef(false);
   const [pendingDownloadAllQuality, setPendingDownloadAllQuality] =
     useState<ImageQualityMode | null>(null);
   const [storageWarningDismissed, setStorageWarningDismissed] = useState(false);
@@ -143,12 +151,99 @@ export default function App() {
     void store.signInWithGoogle();
   }, [store]);
 
-  const showToast = useCallback((msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => {
-      setToastMessage((cur) => (cur === msg ? null : cur));
-    }, 2600);
+  const dismissToast = useCallback(() => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = null;
+    }
+    setToast(null);
   }, []);
+
+  const showToast = useCallback(
+    (
+      msg: string,
+      options?: {
+        undoSnapshot?: CollectionSnapshot;
+        coalesceKey?: string;
+        durationMs?: number;
+      }
+    ) => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+      const nextId = ++toastSeqRef.current;
+      const timeoutMs =
+        options?.durationMs ?? (options?.undoSnapshot ? 6500 : 2800);
+      setToast((prev) => {
+        const preservedSnap =
+          options?.coalesceKey &&
+          prev?.coalesceKey === options.coalesceKey &&
+          prev.undoSnapshot
+            ? prev.undoSnapshot
+            : options?.undoSnapshot;
+        return {
+          id: nextId,
+          message: msg,
+          undoSnapshot: preservedSnap,
+          coalesceKey: options?.coalesceKey,
+        };
+      });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToast((cur) => (cur && cur.id === nextId ? null : cur));
+        toastTimerRef.current = null;
+      }, timeoutMs);
+    },
+    []
+  );
+
+  const runUndoable = useCallback(
+    <T,>(label: string, fn: () => T, coalesceKey?: string): T => {
+      if (suppressUndoRef.current) {
+        return fn();
+      }
+      const snap = store.captureCollectionSnapshot();
+      const result = fn();
+      showToast(label, { undoSnapshot: snap, coalesceKey });
+      return result;
+    },
+    [store, showToast]
+  );
+
+  const runUndoableAsync = useCallback(
+    async <T,>(label: string, fn: () => Promise<T>, coalesceKey?: string): Promise<T> => {
+      if (suppressUndoRef.current) {
+        return fn();
+      }
+      const snap = store.captureCollectionSnapshot();
+      const result = await fn();
+      showToast(label, { undoSnapshot: snap, coalesceKey });
+      return result;
+    },
+    [store, showToast]
+  );
+
+  const runUndoableBatch = useCallback(
+    (label: string, fn: () => void) => {
+      const snap = store.captureCollectionSnapshot();
+      suppressUndoRef.current = true;
+      try {
+        fn();
+      } finally {
+        suppressUndoRef.current = false;
+      }
+      showToast(label, { undoSnapshot: snap });
+    },
+    [store, showToast]
+  );
+
+  const handleTriggerUndo = useCallback(async () => {
+    const snap = toast?.undoSnapshot;
+    if (!snap) return;
+    dismissToast();
+    const ok = await store.restoreCollectionSnapshot(snap);
+    showToast(ok ? 'Action undone' : 'Could not restore previous state');
+  }, [toast, dismissToast, store, showToast]);
 
   const siblingVariants = useMemo(() => {
     if (!selectedVariant) return [];
@@ -264,17 +359,21 @@ export default function App() {
         return;
       }
       const p = computeVariantPrices(variant, store.rates, edition);
-      store.addToPortfolio({
-        variantId: variant.id,
-        edition,
-        condition: 'Raw NM',
-        quantity: 1,
-        buyPriceIdr: p.primaryIdr ?? 0,
-        folderId: DEFAULT_FOLDER_ID,
-      });
-      showToast(`Added ${variant.nameEn} (${edition} · ${variant.rarity}) to Unfoldered`);
+      runUndoable(
+        `Added ${variant.nameEn} (${edition} · ${variant.rarity}) to Unfoldered`,
+        () =>
+          store.addToPortfolio({
+            variantId: variant.id,
+            edition,
+            condition: 'Raw NM',
+            quantity: 1,
+            buyPriceIdr: p.primaryIdr ?? 0,
+            folderId: DEFAULT_FOLDER_ID,
+          }),
+        `quick_add_${variant.id}`
+      );
     },
-    [store, showToast]
+    [store, showToast, runUndoable]
   );
 
   const handleSeedStarterCards = useCallback(() => {
@@ -363,9 +462,10 @@ export default function App() {
     }
 
     if (entries.length === 0) return;
-    store.bulkAddPortfolio(entries);
-    showToast(`Loaded starter Deck Mode & Pile folders with live prices`);
-  }, [store, showToast]);
+    runUndoable(`Loaded starter Deck Mode & Pile folders with live prices`, () =>
+      store.bulkAddPortfolio(entries)
+    );
+  }, [store, runUndoable]);
 
   const handleAcquireWishlistCopies = useCallback(
     (
@@ -374,11 +474,13 @@ export default function App() {
       unitPriceIdr: number,
       count: number
     ) => {
-      store.acquireWishlistCopies(wishlistItem, variant, unitPriceIdr, count);
       const folderName = store.folderMap.get(wishlistItem.folderId)?.name || 'Unfoldered';
-      showToast(`Moved ${count}× ${variant.nameEn} from ${folderName} Wishlist to Owned`);
+      runUndoable(
+        `Moved ${count}× ${variant.nameEn} from ${folderName} Wishlist to Owned`,
+        () => store.acquireWishlistCopies(wishlistItem, variant, unitPriceIdr, count)
+      );
     },
-    [store, showToast]
+    [store, runUndoable]
   );
 
   const handleOpenSetInMarket = (setCode: string) => {
@@ -586,6 +688,7 @@ export default function App() {
                 stats={store.stats}
                 variantMap={store.variantMap}
                 portfolio={store.portfolio}
+                folders={store.folders}
                 rates={store.rates}
                 preferredLang={store.preferredLang}
                 theme={store.theme}
@@ -614,10 +717,27 @@ export default function App() {
                   initialSet={marketInitialSet}
                   onSelectCard={setSelectedVariant}
                   onSetPortfolioQuantity={(v, nextQty, edition) => {
-                    store.setCardPortfolioQuantity(v, nextQty, edition);
+                    runUndoable(
+                      `Updated ${v.nameEn} portfolio count to ${nextQty}`,
+                      () => store.setCardPortfolioQuantity(v, nextQty, edition),
+                      `market_qty_${v.id}`
+                    );
                   }}
                   onToggleWishlist={(v, edition) => {
-                    store.toggleWishlist(v.id, edition);
+                    const already = store.wishlistVariantIds.has(v.id);
+                    runUndoable(
+                      already
+                        ? `Removed ${v.nameEn} from Wishlist`
+                        : `Added ${v.nameEn} to Wishlist`,
+                      () => store.toggleWishlist(v.id, edition),
+                      `wish_toggle_${v.id}`
+                    );
+                  }}
+                  onWishlistAllMissing={(entries) => {
+                    runUndoable(
+                      `Added ${entries.length} missing set cards to Wishlist`,
+                      () => store.upsertWishlistCards(entries)
+                    );
                   }}
                 />
               )}
@@ -633,29 +753,86 @@ export default function App() {
                   preferredLang={store.preferredLang}
                   theme={store.theme}
                   onSelectCard={setSelectedVariant}
-                  onCreateFolder={store.createFolder}
-                  onRenameFolder={store.renameFolder}
-                  onToggleFolderPile={store.toggleFolderPile}
-                  onDeleteFolder={store.deleteFolder}
-                  onUpdateItem={store.updatePortfolioItem}
-                  onRemoveItem={store.removePortfolioItem}
+                  onRunUndoableBatch={runUndoableBatch}
+                  onCreateFolder={(name, isPile, parentId) =>
+                    runUndoable(`Created folder “${name}”`, () =>
+                      store.createFolder(name, isPile, parentId)
+                    )
+                  }
+                  onUpdateFolder={(folderId, patch) => {
+                    const fName = store.folderMap.get(folderId)?.name || 'folder';
+                    runUndoable(
+                      `Updated ${fName} settings`,
+                      () => store.updateFolder(folderId, patch),
+                      `folder_upd_${folderId}`
+                    );
+                  }}
+                  onRenameFolder={(folderId, name) =>
+                    runUndoable(`Renamed folder to “${name}”`, () =>
+                      store.renameFolder(folderId, name)
+                    )
+                  }
+                  onToggleFolderPile={(folderId, nextValue) => {
+                    const fName = store.folderMap.get(folderId)?.name || 'folder';
+                    runUndoable(`Updated ${fName} mode`, () =>
+                      store.toggleFolderPile(folderId, nextValue)
+                    );
+                  }}
+                  onDeleteFolder={(folderId) => {
+                    const fName = store.folderMap.get(folderId)?.name || 'folder';
+                    runUndoable(`Deleted folder “${fName}”`, () =>
+                      store.deleteFolder(folderId)
+                    );
+                  }}
+                  onReorderFolders={(orderedIds) =>
+                    runUndoable(`Reordered folders`, () => store.reorderFolders(orderedIds))
+                  }
+                  onReorderPortfolioItems={(orderedIds, folderId) =>
+                    runUndoable(`Updated manual card order`, () =>
+                      store.reorderPortfolioItems(orderedIds, folderId)
+                    )
+                  }
+                  onImportFolderCards={async (sourceId, targetId, customEntries) => {
+                    const destName = store.folderMap.get(targetId)?.name || 'folder';
+                    return runUndoableAsync(`Imported staples into ${destName}`, () =>
+                      store.importFolderCards(sourceId, targetId, customEntries)
+                    );
+                  }}
+                  onUpdateItem={(id, patch) =>
+                    runUndoable(
+                      patch.quantity !== undefined
+                        ? `Updated quantity to ×${patch.quantity}`
+                        : `Updated card entry`,
+                      () => store.updatePortfolioItem(id, patch),
+                      `port_upd_${id}`
+                    )
+                  }
+                  onRemoveItem={(id) =>
+                    runUndoable(`Removed card from portfolio`, () =>
+                      store.removePortfolioItem(id)
+                    )
+                  }
                   onMoveItemToFolder={(itemId, targetFolderId, moveQty) => {
-                    store.movePortfolioItemToFolder(itemId, targetFolderId, moveQty);
                     const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
-                    showToast(
-                      moveQty
-                        ? `Moved ${moveQty} copy${moveQty === 1 ? '' : 's'} to ${destName}`
-                        : `Moved card to ${destName}`
+                    const msg = moveQty
+                      ? `Moved ${moveQty} copy${moveQty === 1 ? '' : 's'} to ${destName}`
+                      : `Moved card to ${destName}`;
+                    runUndoable(msg, () =>
+                      store.movePortfolioItemToFolder(itemId, targetFolderId, moveQty)
                     );
                   }}
                   onBulkMoveItemsToFolder={(itemIds, targetFolderId) => {
+                    const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
+                    const snap = store.captureCollectionSnapshot();
                     const moved = store.bulkMovePortfolioItems(itemIds, targetFolderId);
                     if (moved > 0) {
-                      const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
-                      showToast(`Moved ${moved} card${moved === 1 ? '' : 's'} to ${destName}`);
+                      showToast(`Moved ${moved} card${moved === 1 ? '' : 's'} to ${destName}`, {
+                        undoSnapshot: snap,
+                      });
                     }
                   }}
                   onCreateFolderAndMoveItem={async (itemId, folderName, isPile, moveQty) => {
+                    const snap = store.captureCollectionSnapshot();
                     const newId = await store.createFolderAndMovePortfolioItem(
                       itemId,
                       folderName,
@@ -663,29 +840,45 @@ export default function App() {
                       moveQty
                     );
                     if (newId) {
-                      showToast(`Created “${folderName}” and moved card there`);
+                      showToast(`Created “${folderName}” and moved card there`, {
+                        undoSnapshot: snap,
+                      });
                     }
                   }}
                   onBulkAddPortfolio={(entries) => {
-                    store.bulkAddPortfolio(entries);
-                    showToast(`Added ${entries.length} card entries to folder`);
+                    runUndoable(`Added ${entries.length} card entries to folder`, () =>
+                      store.bulkAddPortfolio(entries)
+                    );
                   }}
                   onUpsertWishlistCards={(entries) => {
-                    store.upsertWishlistCards(entries);
                     const totalQty = entries.reduce((s, e) => s + e.quantity, 0);
-                    showToast(`Wishlisted ${totalQty} card copies for deck building`);
+                    runUndoable(`Wishlisted ${totalQty} card copies for deck building`, () =>
+                      store.upsertWishlistCards(entries)
+                    );
                   }}
-                  onUpdateWishlistItem={store.updateWishlistItem}
-                  onRemoveWishlistItem={store.removeWishlistItem}
+                  onUpdateWishlistItem={(id, patch) =>
+                    runUndoable(
+                      `Updated wishlist entry`,
+                      () => store.updateWishlistItem(id, patch),
+                      `wish_upd_${id}`
+                    )
+                  }
+                  onRemoveWishlistItem={(id) =>
+                    runUndoable(`Removed card from wishlist`, () =>
+                      store.removeWishlistItem(id)
+                    )
+                  }
                   onMoveWishlistToFolder={(wishlistId, targetFolderId) => {
-                    store.moveWishlistItemToFolder(wishlistId, targetFolderId);
                     const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
-                    showToast(`Moved wishlist card to ${destName}`);
+                    runUndoable(`Moved wishlist card to ${destName}`, () =>
+                      store.moveWishlistItemToFolder(wishlistId, targetFolderId)
+                    );
                   }}
                   onDuplicateWishlistToFolder={(wishlistId, targetFolderId) => {
-                    store.duplicateWishlistItemToFolder(wishlistId, targetFolderId);
                     const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
-                    showToast(`Copied wishlist card into ${destName}`);
+                    runUndoable(`Copied wishlist card into ${destName}`, () =>
+                      store.duplicateWishlistItemToFolder(wishlistId, targetFolderId)
+                    );
                   }}
                   onAcquireWishlistCopies={handleAcquireWishlistCopies}
                   onOpenMarket={() => setActiveTab('market')}
@@ -709,22 +902,35 @@ export default function App() {
                   preferredLang={store.preferredLang}
                   onSelectCard={setSelectedVariant}
                   onUpsertWishlistCards={(entries) => {
-                    store.upsertWishlistCards(entries);
                     const totalQty = entries.reduce((s, e) => s + e.quantity, 0);
-                    showToast(`Added ${totalQty} card copies to Wishlist`);
+                    runUndoable(`Added ${totalQty} card copies to Wishlist`, () =>
+                      store.upsertWishlistCards(entries)
+                    );
                   }}
-                  onUpdateWishlist={store.updateWishlistItem}
+                  onUpdateWishlist={(id, patch) =>
+                    runUndoable(
+                      `Updated wishlist card`,
+                      () => store.updateWishlistItem(id, patch),
+                      `wish_upd_${id}`
+                    )
+                  }
                   onMoveWishlistToFolder={(wishlistId, targetFolderId) => {
-                    store.moveWishlistItemToFolder(wishlistId, targetFolderId);
                     const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
-                    showToast(`Moved wishlist card to ${destName}`);
+                    runUndoable(`Moved wishlist card to ${destName}`, () =>
+                      store.moveWishlistItemToFolder(wishlistId, targetFolderId)
+                    );
                   }}
                   onDuplicateWishlistToFolder={(wishlistId, targetFolderId) => {
-                    store.duplicateWishlistItemToFolder(wishlistId, targetFolderId);
                     const destName = store.folderMap.get(targetFolderId)?.name || 'Unfoldered';
-                    showToast(`Added independent copy to ${destName} Wishlist`);
+                    runUndoable(`Added independent copy to ${destName} Wishlist`, () =>
+                      store.duplicateWishlistItemToFolder(wishlistId, targetFolderId)
+                    );
                   }}
-                  onRemoveWishlist={store.removeWishlistItem}
+                  onRemoveWishlist={(id) =>
+                    runUndoable(`Removed card from Wishlist`, () =>
+                      store.removeWishlistItem(id)
+                    )
+                  }
                   onAcquireCopies={handleAcquireWishlistCopies}
                   onOpenMarket={() => setActiveTab('market')}
                 />
@@ -991,17 +1197,41 @@ export default function App() {
             onClose={() => setSelectedVariant(null)}
             onSelectVariant={setSelectedVariant}
             onAddToPortfolio={(input) => {
-              store.addToPortfolio(input);
               const folderName = store.folderMap.get(input.folderId)?.name || 'Unfoldered';
-              showToast(`Saved to ${folderName}`);
+              runUndoable(`Saved to ${folderName}`, () => store.addToPortfolio(input));
             }}
-            onUpdatePortfolioItem={store.updatePortfolioItem}
-            onRemovePortfolioItem={store.removePortfolioItem}
+            onUpdatePortfolioItem={(id, patch) =>
+              runUndoable(
+                `Updated portfolio item`,
+                () => store.updatePortfolioItem(id, patch),
+                `port_upd_${id}`
+              )
+            }
+            onRemovePortfolioItem={(id) =>
+              runUndoable(`Removed card from portfolio`, () => store.removePortfolioItem(id))
+            }
             onToggleWishlistInFolder={(variantId, edition, folderId) => {
-              store.toggleWishlist(variantId, edition, folderId);
+              const folderName = store.folderMap.get(folderId)?.name || 'Unfoldered';
+              const exists = store.wishlist.some(
+                (w) => w.variantId === variantId && w.folderId === folderId
+              );
+              runUndoable(
+                exists
+                  ? `Removed from ${folderName} Wishlist`
+                  : `Added to ${folderName} Wishlist`,
+                () => store.toggleWishlist(variantId, edition, folderId)
+              );
             }}
-            onUpdateWishlistItem={store.updateWishlistItem}
-            onRemoveWishlistItem={store.removeWishlistItem}
+            onUpdateWishlistItem={(id, patch) =>
+              runUndoable(
+                `Updated wishlist entry`,
+                () => store.updateWishlistItem(id, patch),
+                `wish_upd_${id}`
+              )
+            }
+            onRemoveWishlistItem={(id) =>
+              runUndoable(`Removed wishlist entry`, () => store.removeWishlistItem(id))
+            }
           />
         )}
 
@@ -1014,26 +1244,28 @@ export default function App() {
             rates={store.rates}
             preferredLang={store.preferredLang}
             onImportToPortfolio={(entries) => {
-              store.bulkAddPortfolio(entries);
-              showToast(`Imported ${entries.length} card entries into Portfolio`);
+              runUndoable(`Imported ${entries.length} card entries into Portfolio`, () =>
+                store.bulkAddPortfolio(entries)
+              );
               setActiveTab('portfolio');
             }}
             onImportAsWishlist={(entries, folderId, newFolderName) => {
-              if (folderId === null) {
-                store.upsertWishlistCards(entries, {
-                  name: newFolderName || 'Imported Deck',
-                  isPile: false,
-                });
-              } else {
-                store.upsertWishlistCards(
-                  entries.map((e) => ({
-                    ...e,
-                    folderId,
-                  }))
-                );
-              }
               const totalQty = entries.reduce((s, e) => s + e.quantity, 0);
-              showToast(`Wishlisted ${totalQty} deck copies into folder`);
+              runUndoable(`Wishlisted ${totalQty} deck copies into folder`, () => {
+                if (folderId === null) {
+                  store.upsertWishlistCards(entries, {
+                    name: newFolderName || 'Imported Deck',
+                    isPile: false,
+                  });
+                } else {
+                  store.upsertWishlistCards(
+                    entries.map((e) => ({
+                      ...e,
+                      folderId,
+                    }))
+                  );
+                }
+              });
               setActiveTab('portfolio');
             }}
           />
@@ -1135,14 +1367,32 @@ export default function App() {
 
       <OfflineIndicator />
 
-      {/* Compact Non-Blocking Toast */}
-      {toastMessage && (
+      {/* Compact Non-Blocking Toast with Undo Action Popup Button */}
+      {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed bottom-20 md:bottom-5 right-4 sm:right-5 z-50 max-w-[calc(100vw-2rem)] rounded-lg border border-slate-700 bg-slate-900 px-4 py-2.5 text-xs font-semibold text-white shadow-xl"
+          className="fixed bottom-20 md:bottom-5 right-4 sm:right-5 z-[60] flex max-w-[calc(100vw-2rem)] items-center gap-3 rounded-xl border border-slate-700/90 bg-slate-900/95 backdrop-blur-md px-4 py-2.5 text-xs font-medium text-white shadow-2xl"
         >
-          {toastMessage}
+          <span className="truncate">{toast.message}</span>
+          {toast.undoSnapshot && (
+            <button
+              type="button"
+              onClick={() => void handleTriggerUndo()}
+              className="inline-flex items-center gap-1 rounded-lg bg-sky-500 hover:bg-sky-400 px-2.5 py-1 text-[11px] font-bold text-slate-950 transition-colors shrink-0 cursor-pointer"
+            >
+              <RotateCcw className="h-3 w-3" />
+              <span>Undo</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={dismissToast}
+            aria-label="Dismiss notification"
+            className="rounded-md p-1 text-slate-400 hover:bg-slate-800 hover:text-white transition-colors shrink-0 cursor-pointer"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>

@@ -36,6 +36,7 @@ import {
   formatJpy,
   formatUsd,
 } from '../utils/pricing';
+import { formatFolderPath } from '../utils/folderTree';
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
 
@@ -50,11 +51,12 @@ interface DeckImportModalProps {
     entries: Array<{
       variantId: string;
       edition: CardEdition;
-      condition: CardCondition;
+      condition?: CardCondition;
       quantity: number;
       buyPriceIdr: number;
       folderId?: string;
       binder?: string;
+      subfolderName?: string;
       isPileFolder?: boolean;
     }>
   ) => void;
@@ -63,6 +65,7 @@ interface DeckImportModalProps {
       variantId: string;
       edition: CardEdition;
       quantity: number;
+      subfolderName?: string;
     }>,
     folderId: string | null,
     newFolderName: string
@@ -312,13 +315,14 @@ export function DeckImportModal({
       variant: CardVariant | null;
       cardCode: string;
       availableInEdition: boolean;
+      subfolderName?: string;
     }> = [];
 
-    // Support JSON exports: holoDelta, hocg-deck-convert, holoBuri, or generic array of card objects
+    // Support JSON exports: holoDelta, hocg-deck-convert, holoBuri, structured subfolders, or generic array of card objects
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       try {
         const json = JSON.parse(trimmed);
-        const tuples: Array<[string, number, string?]> = [];
+        const tuples: Array<[string, number, string?, string?]> = [];
 
         if (Array.isArray(json)) {
           for (const row of json) {
@@ -329,8 +333,9 @@ export function DeckImportModal({
                 row.cardNumber || row.card_number || row.code || row.id || '';
               const qty = Number(row.quantity ?? row.count ?? row.qty ?? 1) || 1;
               const rarity = typeof row.rarity === 'string' ? row.rarity : undefined;
+              const sub = typeof row.subfolder === 'string' ? row.subfolder.trim() : undefined;
               if (typeof code === 'string' && code.trim()) {
-                tuples.push([code.trim(), qty, rarity]);
+                tuples.push([code.trim(), qty, rarity, sub]);
               }
             }
           }
@@ -352,8 +357,29 @@ export function DeckImportModal({
                     row.cardNumber || row.card_number || row.code || row.id || '';
                   const qty = Number(row.quantity ?? row.count ?? row.qty ?? 1) || 1;
                   const rarity = typeof row.rarity === 'string' ? row.rarity : undefined;
+                  const sub = typeof row.subfolder === 'string' ? row.subfolder.trim() : undefined;
                   if (typeof code === 'string' && code.trim()) {
-                    tuples.push([code.trim(), qty, rarity]);
+                    tuples.push([code.trim(), qty, rarity, sub]);
+                  }
+                }
+              }
+            }
+          }
+          if (Array.isArray(json.subfolders)) {
+            for (const sf of json.subfolders) {
+              const subName =
+                sf && typeof sf.name === 'string' ? sf.name.trim().slice(0, 60) : undefined;
+              const sfCards = Array.isArray(sf?.cards) ? sf.cards : [];
+              for (const row of sfCards) {
+                if (typeof row === 'string') {
+                  tuples.push([row, 1, undefined, subName]);
+                } else if (row && typeof row === 'object') {
+                  const code =
+                    row.cardNumber || row.card_number || row.code || row.id || '';
+                  const qty = Number(row.quantity ?? row.count ?? row.qty ?? 1) || 1;
+                  const rarity = typeof row.rarity === 'string' ? row.rarity : undefined;
+                  if (typeof code === 'string' && code.trim()) {
+                    tuples.push([code.trim(), qty, rarity, subName]);
                   }
                 }
               }
@@ -362,7 +388,7 @@ export function DeckImportModal({
         }
 
         if (tuples.length > 0) {
-          for (const [code, rawQty, rarity] of tuples) {
+          for (const [code, rawQty, rarity, subName] of tuples) {
             const cleanCode = code.split(/[_\s(]/)[0].toUpperCase();
             const qty = Math.max(1, Math.min(50, Math.round(rawQty)));
             const matches = byCardNumber.get(cleanCode) || [];
@@ -379,6 +405,7 @@ export function DeckImportModal({
               availableInEdition: chosen
                 ? isVariantAvailableInEdition(chosen, edition)
                 : false,
+              subfolderName: subName || undefined,
             });
           }
           return results;
@@ -391,11 +418,20 @@ export function DeckImportModal({
     const lines = rawText
       .split(/\r?\n/)
       .map((l) => l.trim())
-      .filter((l) => l.length > 0 && !l.startsWith('#') && !l.startsWith('//'));
+      .filter((l) => l.length > 0);
 
     const codeRegex = /\b(h[A-Za-z0-9]+-[A-Za-z0-9]+)\b/i;
+    const subfolderHeaderRegex = /^#\s*\[(?:subfolder|folder)\s*:\s*(.+?)\]\s*$/i;
+    let activeSubfolder: string | undefined;
 
     for (const line of lines) {
+      const subMatch = line.match(subfolderHeaderRegex);
+      if (subMatch) {
+        activeSubfolder = subMatch[1].trim().slice(0, 60) || undefined;
+        continue;
+      }
+      if (line.startsWith('#') || line.startsWith('//')) continue;
+
       const codeMatch = line.match(codeRegex);
       if (!codeMatch) continue;
       const cardCode = codeMatch[1].toUpperCase();
@@ -415,11 +451,20 @@ export function DeckImportModal({
         availableInEdition: chosen
           ? isVariantAvailableInEdition(chosen, edition)
           : false,
+        subfolderName: activeSubfolder,
       });
     }
 
     return results;
   }, [rawText, byCardNumber, edition]);
+
+  const detectedSubfolders = useMemo(() => {
+    const names = new Set<string>();
+    for (const r of parsedLines) {
+      if (r.subfolderName) names.add(r.subfolderName);
+    }
+    return Array.from(names);
+  }, [parsedLines]);
 
   const summary = useMemo(() => {
     let totalJpy = 0;
@@ -473,11 +518,11 @@ export function DeckImportModal({
         return {
           variantId: r.variant.id,
           edition,
-          condition: 'Raw NM' as CardCondition,
           quantity: r.qty,
           buyPriceIdr: p.primaryIdr ?? 0,
           folderId: isNew ? undefined : targetFolderId || DEFAULT_FOLDER_ID,
           binder: isNew ? newFolderName.trim() || 'Imported Deck' : undefined,
+          subfolderName: r.subfolderName,
           isPileFolder: false,
         };
       });
@@ -506,6 +551,7 @@ export function DeckImportModal({
         variantId: r.variant.id,
         edition,
         quantity: r.qty,
+        subfolderName: r.subfolderName,
       }));
     if (entries.length === 0) {
       setDeckLogError(
@@ -757,7 +803,7 @@ export function DeckImportModal({
                 <option value="__new__">+ New Deck Folder...</option>
                 {folders.map((f) => (
                   <option key={f.id} value={f.id}>
-                    {f.name} ({f.isPile ? 'Pile' : 'Deck'})
+                    {formatFolderPath(folders, f.id)} ({f.isPile ? 'Pile' : 'Deck'})
                   </option>
                 ))}
               </select>
@@ -839,6 +885,22 @@ export function DeckImportModal({
             </div>
           </div>
 
+          {detectedSubfolders.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-800 dark:text-indigo-200">
+              <span className="font-semibold">
+                Nested Subfolders Detected ({detectedSubfolders.length}):
+              </span>
+              {detectedSubfolders.map((sub) => (
+                <span
+                  key={sub}
+                  className="rounded bg-white/80 dark:bg-slate-900/80 px-2 py-0.5 font-mono text-[11px]"
+                >
+                  {sub}
+                </span>
+              ))}
+            </div>
+          )}
+
           {parsedLines.length > 0 && (
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 divide-y divide-slate-100 dark:divide-slate-800 max-h-60 overflow-y-auto">
               {parsedLines.map((row, i) => {
@@ -870,6 +932,11 @@ export function DeckImportModal({
                               <span>{row.variant.cardNumber}</span>
                               <RarityBadge rarity={row.variant.rarity} size="xs" />
                               <EditionBadge edition={edition} size="xs" />
+                              {row.subfolderName && (
+                                <span className="rounded bg-sky-500/10 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-sky-700 dark:text-sky-300">
+                                  {row.subfolderName}
+                                </span>
+                              )}
                               {!row.availableInEdition && (
                                 <span className="font-sans text-[10px] font-semibold text-amber-600 dark:text-amber-400">
                                   Not in {edition}

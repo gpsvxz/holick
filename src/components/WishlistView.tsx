@@ -23,11 +23,13 @@ import {
   type WishlistItem,
 } from '../types';
 import {
+  compareCardsByNumberThenRarity,
   computeVariantPrices,
   formatIdr,
   formatJpy,
   formatUsd,
 } from '../utils/pricing';
+import { formatFolderPath } from '../utils/folderTree';
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
 import { NumericInput } from './NumericInput';
@@ -159,7 +161,8 @@ export function WishlistView({
           gapIdr,
         };
       })
-      .filter((x): x is NonNullable<typeof x> => x !== null);
+      .filter((x): x is NonNullable<typeof x> => x !== null)
+      .sort((a, b) => compareCardsByNumberThenRarity(a.variant, b.variant));
   }, [wishlist, selectedFolderId, folderMap, variantMap, rates]);
 
   const summary = useMemo(() => {
@@ -192,6 +195,7 @@ export function WishlistView({
           .toLowerCase()
           .includes(q);
       })
+      .sort(compareCardsByNumberThenRarity)
       .slice(0, 12);
   }, [variants, batchQuery, batchCat]);
 
@@ -315,7 +319,7 @@ export function WishlistView({
               ) : (
                 <Folder className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span>{f.name}</span>
+              <span>{formatFolderPath(folders, f.id)}</span>
               {isUnfoldered && (
                 <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
                   Default
@@ -367,7 +371,7 @@ export function WishlistView({
             >
               {folders.map((f) => (
                 <option key={f.id} value={f.id}>
-                  Folder: {f.name} ({f.isPile ? 'Pile' : 'Deck'})
+                  Folder: {formatFolderPath(folders, f.id)} ({f.isPile ? 'Pile' : 'Deck'})
                 </option>
               ))}
             </select>
@@ -654,7 +658,7 @@ export function WishlistView({
                           >
                             {folders.map((f) => (
                               <option key={f.id} value={f.id}>
-                                {f.name} ({f.isPile ? 'Pile' : 'Deck'})
+                                {formatFolderPath(folders, f.id)} ({f.isPile ? 'Pile' : 'Deck'})
                               </option>
                             ))}
                           </select>
@@ -676,7 +680,7 @@ export function WishlistView({
                                 <option value="">+ Also add to folder...</option>
                                 {otherFolders.map((f) => (
                                   <option key={f.id} value={f.id}>
-                                    {f.name}
+                                    {formatFolderPath(folders, f.id)}
                                   </option>
                                 ))}
                               </select>

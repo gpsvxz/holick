@@ -36,6 +36,7 @@ import {
 import {
   DEFAULT_FOLDER_ID,
   SOLD_FOLDER_ID,
+  STAPLES_FOLDER_ID,
   isDefaultFolderId,
   type AccessConfig,
   type AdminInviteInfo,
@@ -55,6 +56,7 @@ import {
   type MarketResponse,
   type MarketStats,
   type PaymentMethod,
+  type PortfolioCardSortMode,
   type PortfolioFolder,
   type PortfolioItem,
   type ProductInfo,
@@ -63,6 +65,7 @@ import {
   type TradeType,
   type WishlistItem,
 } from '../types';
+import { getDescendantFolderIds } from '../utils/folderTree';
 import { isVariantAvailableInEdition } from '../components/CardBadges';
 import {
   fetchMarketDirectFallback,
@@ -97,6 +100,12 @@ export const DORMANT_ACCOUNT_MS = 365 * 24 * 60 * 60 * 1000; // 1 year (365 days
 const LAST_ACTIVE_PING_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_MAX_USERS = 50;
 
+export interface CollectionSnapshot {
+  folders: PortfolioFolder[];
+  portfolio: PortfolioItem[];
+  wishlist: WishlistItem[];
+}
+
 interface PersistedState {
   rates: ExchangeRates;
   preferredLang: 'jp' | 'en';
@@ -128,8 +137,19 @@ function createSoldFolder(): PortfolioFolder {
   };
 }
 
+function createStaplesFolder(): PortfolioFolder {
+  return {
+    id: STAPLES_FOLDER_ID,
+    name: 'Support Staples',
+    isPile: true,
+    isDefault: true,
+    createdAt: new Date(2).toISOString(),
+    excludeFromValuation: true,
+  };
+}
+
 function createDefaultFolders(): PortfolioFolder[] {
-  return [createDefaultFolder(), createSoldFolder()];
+  return [createDefaultFolder(), createStaplesFolder(), createSoldFolder()];
 }
 
 const DEFAULT_PERSISTED: PersistedState = {
@@ -527,7 +547,22 @@ function ensureFoldersAndMigrate(parsed: Partial<PersistedState>): {
     name: 'Sold',
     isPile: typeof existingSold?.isPile === 'boolean' ? existingSold.isPile : true,
     isDefault: true,
+    parentId: null,
+    sortOrder: typeof existingSold?.sortOrder === 'number' ? existingSold.sortOrder : 9999,
+    excludeFromValuation: typeof existingSold?.excludeFromValuation === 'boolean' ? existingSold.excludeFromValuation : true,
     createdAt: existingSold?.createdAt || new Date(1).toISOString(),
+  });
+
+  const existingStaples = rawFolders.find((f) => f && f.id === STAPLES_FOLDER_ID);
+  folderMap.set(STAPLES_FOLDER_ID, {
+    id: STAPLES_FOLDER_ID,
+    name: 'Support Staples',
+    isPile: typeof existingStaples?.isPile === 'boolean' ? existingStaples.isPile : true,
+    isDefault: true,
+    parentId: null,
+    sortOrder: typeof existingStaples?.sortOrder === 'number' ? existingStaples.sortOrder : 1,
+    excludeFromValuation: true,
+    createdAt: existingStaples?.createdAt || new Date(2).toISOString(),
   });
 
   for (const f of rawFolders) {
@@ -537,6 +572,11 @@ function ensureFoldersAndMigrate(parsed: Partial<PersistedState>): {
       name: sanitizeStr(String(f.name || ''), 60, 'Untitled Folder'),
       isPile: Boolean(f.isPile),
       isDefault: false,
+      parentId: typeof f.parentId === 'string' && f.parentId ? toSafeDocId(f.parentId) : null,
+      sortOrder: typeof f.sortOrder === 'number' ? f.sortOrder : undefined,
+      cardSortMode: f.cardSortMode,
+      excludeFromValuation: Boolean(f.excludeFromValuation),
+      importedFolderIds: Array.isArray(f.importedFolderIds) ? f.importedFolderIds.map(String) : undefined,
       createdAt: f.createdAt || new Date().toISOString(),
     });
   }
@@ -580,6 +620,7 @@ function ensureFoldersAndMigrate(parsed: Partial<PersistedState>): {
       buyPriceIdr: Math.max(0, Math.round(Number(item.buyPriceIdr) || 0)),
       folderId,
       binder: folderName,
+      sortOrder: typeof item.sortOrder === 'number' ? item.sortOrder : undefined,
       notes: sanitizeStr(item.notes || '', 300),
     };
   });
@@ -604,6 +645,7 @@ function ensureFoldersAndMigrate(parsed: Partial<PersistedState>): {
         ? rawItem.addedAt
         : new Date().toISOString();
     const notes = sanitizeStr(rawItem.notes || '', 300);
+    const sortOrder = typeof rawItem.sortOrder === 'number' ? rawItem.sortOrder : undefined;
 
     // Support both new single-folder `folderId` and legacy multi-folder `folderIds`
     let targetFolderIds: string[] = [];
@@ -631,6 +673,7 @@ function ensureFoldersAndMigrate(parsed: Partial<PersistedState>): {
           edition,
           quantity: qty,
           targetPriceIdr,
+          sortOrder,
           addedAt,
           notes,
         });
@@ -1875,16 +1918,26 @@ export function useHoloStore() {
           const data = d.data();
           return {
             id: d.id,
+            ownerId: activeUid,
             name: String(data.name || 'Untitled Folder'),
             isPile: Boolean(data.isPile),
             isDefault: Boolean(data.isDefault) || isDefaultFolderId(d.id),
+            parentId: typeof data.parentId === 'string' && data.parentId ? data.parentId : null,
+            sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : undefined,
+            cardSortMode: data.cardSortMode,
+            excludeFromValuation:
+              d.id === STAPLES_FOLDER_ID || d.id === SOLD_FOLDER_ID
+                ? true
+                : Boolean(data.excludeFromValuation),
+            importedFolderIds: Array.isArray(data.importedFolderIds) ? data.importedFolderIds.map(String) : undefined,
             createdAt: tsToIso(data.createdAt),
           };
         });
         const existingDefault = list.find((f) => f.id === DEFAULT_FOLDER_ID);
         const existingSold = list.find((f) => f.id === SOLD_FOLDER_ID);
+        const existingStaples = list.find((f) => f.id === STAPLES_FOLDER_ID);
 
-        // Ensure default Unfoldered & Sold folders exist in Firestore once per signed-in session
+        // Ensure default Unfoldered, Sold & Support Staples folders exist in Firestore once per signed-in session
         if (ensuredDefaultFoldersUidRef.current !== activeUid) {
           ensuredDefaultFoldersUidRef.current = activeUid;
           const batch = writeBatch(db);
@@ -1924,6 +1977,20 @@ export function useHoloStore() {
               name: 'Sold',
               isPile: true,
               isDefault: true,
+              excludeFromValuation: true,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+            hasWrites = true;
+          }
+          if (!existingStaples) {
+            batch.set(doc(db, 'users', activeUid, 'folders', STAPLES_FOLDER_ID), {
+              id: STAPLES_FOLDER_ID,
+              ownerId: activeUid,
+              name: 'Support Staples',
+              isPile: true,
+              isDefault: true,
+              excludeFromValuation: true,
               createdAt: serverTimestamp(),
               updatedAt: serverTimestamp(),
             });
@@ -1939,14 +2006,22 @@ export function useHoloStore() {
         if (!existingDefault) {
           list.unshift(createDefaultFolder());
         }
+        if (!existingStaples) {
+          list.push(createStaplesFolder());
+        }
         if (!existingSold) {
           list.push(createSoldFolder());
         }
         list.sort((a, b) => {
           if (a.id === DEFAULT_FOLDER_ID) return -1;
           if (b.id === DEFAULT_FOLDER_ID) return 1;
+          if (a.id === STAPLES_FOLDER_ID) return -1;
+          if (b.id === STAPLES_FOLDER_ID) return 1;
           if (a.id === SOLD_FOLDER_ID) return -1;
           if (b.id === SOLD_FOLDER_ID) return 1;
+          const ordA = a.sortOrder ?? Number.MAX_SAFE_INTEGER;
+          const ordB = b.sortOrder ?? Number.MAX_SAFE_INTEGER;
+          if (ordA !== ordB) return ordA - ordB;
           return a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id);
         });
         setCloudFolders(list);
@@ -1969,6 +2044,7 @@ export function useHoloStore() {
               buyPriceIdr: Math.max(0, Number(data.buyPriceIdr) || 0),
               folderId: String(data.folderId || DEFAULT_FOLDER_ID),
               binder: String(data.binder || 'Unfoldered'),
+              sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : undefined,
               addedAt: tsToIso(data.addedAt),
               notes: String(data.notes || ''),
             };
@@ -1999,6 +2075,7 @@ export function useHoloStore() {
               quantity: clamp(Number(data.quantity) || 1, 1, 50),
               targetPriceIdr:
                 typeof data.targetPriceIdr === 'number' ? data.targetPriceIdr : null,
+              sortOrder: typeof data.sortOrder === 'number' ? data.sortOrder : undefined,
               addedAt: tsToIso(data.addedAt),
               notes: String(data.notes || ''),
             };
@@ -2931,9 +3008,10 @@ export function useHoloStore() {
       let folderWriteCount = 0;
       const seenLocalFolderIds = new Set<string>();
 
-      // Ensure default Unfoldered and Sold folders exist in Firestore
+      // Ensure default Unfoldered, Support Staples, and Sold folders exist in Firestore
       const defaultDefs: Array<{ id: string; name: string; defaultPile: boolean }> = [
         { id: DEFAULT_FOLDER_ID, name: 'Unfoldered', defaultPile: true },
+        { id: STAPLES_FOLDER_ID, name: 'Support Staples', defaultPile: true },
         { id: SOLD_FOLDER_ID, name: 'Sold', defaultPile: true },
       ];
       for (const def of defaultDefs) {
@@ -3016,7 +3094,7 @@ export function useHoloStore() {
       for (const d of existingPortfolioSnap.docs) {
         existingPortfolioIds.add(d.id);
         const data = d.data();
-        const key = `${String(data.variantId || '')}|${sanitizeEdition(data.edition)}|${sanitizeCondition(data.condition)}|${String(data.folderId || DEFAULT_FOLDER_ID)}`;
+        const key = `${String(data.variantId || '')}|${sanitizeEdition(data.edition)}|${String(data.folderId || DEFAULT_FOLDER_ID)}`;
         existingPortfolioByKey.set(key, {
           id: d.id,
           quantity: clamp(Math.round(Number(data.quantity) || 1), 1, 999),
@@ -3039,14 +3117,14 @@ export function useHoloStore() {
       const itemBatch = writeBatch(db);
       let itemWriteCount = 0;
 
-      // Aggregate local portfolio entries by (variantId, edition, condition, folderId)
+      // Aggregate local portfolio entries by (variantId, edition, folderId)
       const aggregatedPortfolio = new Map<
         string,
         {
           rawId: string;
           variantId: string;
           edition: CardEdition;
-          condition: CardCondition;
+          condition?: CardCondition;
           quantity: number;
           buyPriceIdr: number;
           folderId: string;
@@ -3059,7 +3137,7 @@ export function useHoloStore() {
         const variantId = sanitizeStr(item.variantId, 80);
         if (!variantId) continue;
         const edition = sanitizeEdition(item.edition);
-        const condition = sanitizeCondition(item.condition);
+        const condition = item.condition ? sanitizeCondition(item.condition) : undefined;
         const rawFid = toSafeDocId(item.folderId || DEFAULT_FOLDER_ID);
         const fid = validFolderIds.has(rawFid) ? rawFid : DEFAULT_FOLDER_ID;
         const qty = clamp(Math.round(Number(item.quantity) || 1), 1, 999);
@@ -3070,7 +3148,7 @@ export function useHoloStore() {
           'Unfoldered'
         );
         const notes = sanitizeStr(item.notes || '', 300);
-        const key = `${variantId}|${edition}|${condition}|${fid}`;
+        const key = `${variantId}|${edition}|${fid}`;
         const prev = aggregatedPortfolio.get(key);
         if (prev) {
           prev.quantity = clamp(prev.quantity + qty, 1, 999);
@@ -3388,7 +3466,7 @@ export function useHoloStore() {
   const ownedCountsByVariant = useMemo(() => {
     const map = new Map<string, { total: number; jp: number; en: number }>();
     for (const item of portfolio) {
-      if (item.folderId === SOLD_FOLDER_ID) continue;
+      if (item.folderId === SOLD_FOLDER_ID || item.folderId === STAPLES_FOLDER_ID) continue;
       const qty = Math.max(0, Math.round(item.quantity || 0));
       if (qty <= 0) continue;
       const cur = map.get(item.variantId) || { total: 0, jp: 0, en: 0 };
@@ -3473,11 +3551,19 @@ export function useHoloStore() {
     });
   }, [syncProfilePrefsToCloud]);
 
-  // Folder CRUD
+  // Folder CRUD & Reordering
   const createFolder = useCallback(
-    (name: string, isPile = false): string => {
+    (name: string, isPile = false, parentId: string | null = null): string => {
       const cleanName = sanitizeStr(name, 60, 'New Folder');
       const newId = toSafeDocId(`fld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+      const validParentId =
+        parentId && parentId !== newId && !isDefaultFolderId(parentId) && folders.some((f) => f.id === parentId)
+          ? parentId
+          : null;
+
+      const siblings = folders.filter((f) => (f.parentId ?? null) === validParentId);
+      const nextSortOrder = siblings.length;
+
       if (activeUid) {
         const path = `users/${activeUid}/folders/${newId}`;
         setDoc(doc(db, 'users', activeUid, 'folders', newId), {
@@ -3486,6 +3572,10 @@ export function useHoloStore() {
           name: cleanName,
           isPile: Boolean(isPile),
           isDefault: false,
+          parentId: validParentId,
+          sortOrder: nextSortOrder,
+          cardSortMode: 'number-rarity',
+          excludeFromValuation: false,
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         }).catch((err) => handleFirestoreError(err, OperationType.CREATE, path));
@@ -3497,6 +3587,10 @@ export function useHoloStore() {
         name: cleanName,
         isPile: Boolean(isPile),
         isDefault: false,
+        parentId: validParentId,
+        sortOrder: nextSortOrder,
+        cardSortMode: 'number-rarity',
+        excludeFromValuation: false,
         createdAt: new Date().toISOString(),
       };
       setLocalState((prev) => ({
@@ -3505,28 +3599,58 @@ export function useHoloStore() {
       }));
       return newId;
     },
-    [activeUid]
+    [activeUid, folders]
   );
 
-  const renameFolder = useCallback(
-    (folderId: string, name: string) => {
-      if (isDefaultFolderId(folderId)) return;
-      const cleanName = sanitizeStr(name, 60);
-      if (!cleanName) return;
+  const updateFolder = useCallback(
+    (folderId: string, patch: Partial<Omit<PortfolioFolder, 'id' | 'createdAt'>>) => {
+      const existing = folders.find((f) => f.id === folderId);
+      if (!existing) return;
+
+      let nextParentId = patch.parentId !== undefined ? patch.parentId : existing.parentId;
+      if (nextParentId) {
+        if (
+          nextParentId === folderId ||
+          isDefaultFolderId(folderId) ||
+          getDescendantFolderIds(folders, folderId).has(nextParentId)
+        ) {
+          nextParentId = null;
+        }
+      }
+
+      const cleanName = patch.name !== undefined ? sanitizeStr(patch.name, 60, existing.name) : existing.name;
+      const cleanPile = patch.isPile !== undefined ? Boolean(patch.isPile) : existing.isPile;
+      const cleanExclude =
+        patch.excludeFromValuation !== undefined
+          ? Boolean(patch.excludeFromValuation)
+          : Boolean(existing.excludeFromValuation);
+      const cleanSortOrder =
+        typeof patch.sortOrder === 'number' ? Math.max(0, Math.round(patch.sortOrder)) : existing.sortOrder;
+      const cleanCardSortMode = patch.cardSortMode ?? existing.cardSortMode;
+      const cleanImported = Array.isArray(patch.importedFolderIds)
+        ? patch.importedFolderIds.slice(0, 20)
+        : existing.importedFolderIds;
 
       if (activeUid) {
         const path = `users/${activeUid}/folders/${folderId}`;
         const batch = writeBatch(db);
         batch.update(doc(db, 'users', activeUid, 'folders', folderId), {
-          name: cleanName,
+          ...(isDefaultFolderId(folderId) ? {} : { name: cleanName, parentId: nextParentId ?? null }),
+          isPile: cleanPile,
+          excludeFromValuation: cleanExclude,
+          ...(cleanSortOrder !== undefined ? { sortOrder: cleanSortOrder } : {}),
+          ...(cleanCardSortMode !== undefined ? { cardSortMode: cleanCardSortMode } : {}),
+          ...(cleanImported !== undefined ? { importedFolderIds: cleanImported } : {}),
           updatedAt: serverTimestamp(),
         });
-        for (const item of portfolio) {
-          if (item.folderId === folderId) {
-            batch.update(doc(db, 'users', activeUid, 'portfolio', item.id), {
-              binder: cleanName,
-              updatedAt: serverTimestamp(),
-            });
+        if (cleanName !== existing.name) {
+          for (const item of portfolio) {
+            if (item.folderId === folderId) {
+              batch.update(doc(db, 'users', activeUid, 'portfolio', item.id), {
+                binder: cleanName,
+                updatedAt: serverTimestamp(),
+              });
+            }
           }
         }
         batch.commit().catch((err) => handleFirestoreError(err, OperationType.UPDATE, path));
@@ -3535,79 +3659,229 @@ export function useHoloStore() {
 
       setLocalState((prev) => ({
         ...prev,
-        folders: prev.folders.map((f) => (f.id === folderId ? { ...f, name: cleanName } : f)),
-        portfolio: prev.portfolio.map((item) =>
-          item.folderId === folderId ? { ...item, binder: cleanName } : item
-        ),
+        folders: prev.folders.map((f) => {
+          if (f.id !== folderId) return f;
+          return {
+            ...f,
+            name: isDefaultFolderId(folderId) ? f.name : cleanName,
+            isPile: cleanPile,
+            parentId: isDefaultFolderId(folderId) ? null : nextParentId ?? null,
+            excludeFromValuation: cleanExclude,
+            sortOrder: cleanSortOrder,
+            cardSortMode: cleanCardSortMode,
+            importedFolderIds: cleanImported,
+          };
+        }),
+        portfolio:
+          cleanName !== existing.name
+            ? prev.portfolio.map((item) =>
+                item.folderId === folderId ? { ...item, binder: cleanName } : item
+              )
+            : prev.portfolio,
       }));
     },
-    [activeUid, portfolio]
+    [activeUid, folders, portfolio]
+  );
+
+  const renameFolder = useCallback(
+    (folderId: string, name: string) => {
+      updateFolder(folderId, { name });
+    },
+    [updateFolder]
   );
 
   const toggleFolderPile = useCallback(
     (folderId: string, nextValue?: boolean) => {
       const existing = folders.find((f) => f.id === folderId);
       if (!existing) return;
-      const targetVal = typeof nextValue === 'boolean' ? nextValue : !existing.isPile;
+      updateFolder(folderId, { isPile: typeof nextValue === 'boolean' ? nextValue : !existing.isPile });
+    },
+    [folders, updateFolder]
+  );
+
+  const reorderFolders = useCallback(
+    (orderedSiblingIds: string[]) => {
+      if (orderedSiblingIds.length === 0) return;
+      const idToOrder = new Map<string, number>();
+      orderedSiblingIds.forEach((id, idx) => idToOrder.set(id, idx));
 
       if (activeUid) {
-        const path = `users/${activeUid}/folders/${folderId}`;
-        updateDoc(doc(db, 'users', activeUid, 'folders', folderId), {
-          isPile: targetVal,
-          updatedAt: serverTimestamp(),
-        }).catch((err) => handleFirestoreError(err, OperationType.UPDATE, path));
+        const batch = writeBatch(db);
+        let writes = 0;
+        for (const f of folders) {
+          if (idToOrder.has(f.id)) {
+            const nextOrder = idToOrder.get(f.id)!;
+            if (f.sortOrder !== nextOrder) {
+              batch.update(doc(db, 'users', activeUid, 'folders', f.id), {
+                sortOrder: nextOrder,
+                updatedAt: serverTimestamp(),
+              });
+              writes++;
+            }
+          }
+        }
+        if (writes > 0) {
+          batch.commit().catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${activeUid}/folders`));
+        }
         return;
       }
 
       setLocalState((prev) => ({
         ...prev,
         folders: prev.folders.map((f) =>
-          f.id === folderId ? { ...f, isPile: targetVal } : f
+          idToOrder.has(f.id) ? { ...f, sortOrder: idToOrder.get(f.id)! } : f
         ),
       }));
     },
     [activeUid, folders]
   );
 
+  const reorderPortfolioItems = useCallback(
+    (orderedIds: string[], folderId?: string) => {
+      if (orderedIds.length === 0) return;
+      const idToOrder = new Map<string, number>();
+      orderedIds.forEach((id, idx) => idToOrder.set(id, idx));
+
+      if (activeUid) {
+        const batch = writeBatch(db);
+        let writes = 0;
+        for (const p of portfolio) {
+          if (idToOrder.has(p.id)) {
+            const nextOrder = idToOrder.get(p.id)!;
+            if (p.sortOrder !== nextOrder) {
+              batch.update(doc(db, 'users', activeUid, 'portfolio', p.id), {
+                sortOrder: nextOrder,
+                updatedAt: serverTimestamp(),
+              });
+              writes++;
+            }
+          }
+        }
+        if (folderId && !isDefaultFolderId(folderId) && folderId !== 'all') {
+          const f = folders.find((fld) => fld.id === folderId);
+          if (f && f.cardSortMode !== 'manual') {
+            batch.update(doc(db, 'users', activeUid, 'folders', folderId), {
+              cardSortMode: 'manual',
+              updatedAt: serverTimestamp(),
+            });
+            writes++;
+          }
+        }
+        if (writes > 0) {
+          batch.commit().catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${activeUid}/portfolio`));
+        }
+        return;
+      }
+
+      setLocalState((prev) => ({
+        ...prev,
+        folders:
+          folderId && folderId !== 'all'
+            ? prev.folders.map((f) => (f.id === folderId ? { ...f, cardSortMode: 'manual' } : f))
+            : prev.folders,
+        portfolio: prev.portfolio.map((p) =>
+          idToOrder.has(p.id) ? { ...p, sortOrder: idToOrder.get(p.id)! } : p
+        ),
+      }));
+    },
+    [activeUid, folders, portfolio]
+  );
+
+  const reorderWishlistItems = useCallback(
+    (orderedIds: string[]) => {
+      if (orderedIds.length === 0) return;
+      const idToOrder = new Map<string, number>();
+      orderedIds.forEach((id, idx) => idToOrder.set(id, idx));
+
+      if (activeUid) {
+        const batch = writeBatch(db);
+        let writes = 0;
+        for (const w of wishlist) {
+          if (idToOrder.has(w.id)) {
+            const nextOrder = idToOrder.get(w.id)!;
+            if (w.sortOrder !== nextOrder) {
+              batch.update(doc(db, 'users', activeUid, 'wishlist', w.id), {
+                sortOrder: nextOrder,
+                updatedAt: serverTimestamp(),
+              });
+              writes++;
+            }
+          }
+        }
+        if (writes > 0) {
+          batch.commit().catch((err) => handleFirestoreError(err, OperationType.UPDATE, `users/${activeUid}/wishlist`));
+        }
+        return;
+      }
+
+      setLocalState((prev) => ({
+        ...prev,
+        wishlist: prev.wishlist.map((w) =>
+          idToOrder.has(w.id) ? { ...w, sortOrder: idToOrder.get(w.id)! } : w
+        ),
+      }));
+    },
+    [activeUid, wishlist]
+  );
+
   const deleteFolder = useCallback(
     (folderId: string) => {
       if (isDefaultFolderId(folderId)) return;
+      const targetFolder = folders.find((f) => f.id === folderId);
+      if (!targetFolder) return;
+      const fallbackParentId = targetFolder.parentId ?? null;
+      const fallbackCardFolderId = fallbackParentId || DEFAULT_FOLDER_ID;
+      const fallbackBinderName = folders.find((f) => f.id === fallbackCardFolderId)?.name || 'Unfoldered';
 
       if (activeUid) {
         const path = `users/${activeUid}/folders/${folderId}`;
         const batch = writeBatch(db);
-        for (const item of portfolio) {
-          if (item.folderId === folderId) {
-            batch.update(doc(db, 'users', activeUid, 'portfolio', item.id), {
-              folderId: DEFAULT_FOLDER_ID,
-              binder: 'Unfoldered',
+
+        // Reparent direct child folders
+        for (const f of folders) {
+          if (f.parentId === folderId) {
+            batch.update(doc(db, 'users', activeUid, 'folders', f.id), {
+              parentId: fallbackParentId,
               updatedAt: serverTimestamp(),
             });
           }
         }
-        const unfolderedWishByVariant = new Map(
+
+        // Move portfolio items
+        for (const item of portfolio) {
+          if (item.folderId === folderId) {
+            batch.update(doc(db, 'users', activeUid, 'portfolio', item.id), {
+              folderId: fallbackCardFolderId,
+              binder: fallbackBinderName,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }
+
+        // Merge wishlists
+        const fallbackWishByVariant = new Map(
           wishlist
-            .filter((w) => w.folderId === DEFAULT_FOLDER_ID)
+            .filter((w) => w.folderId === fallbackCardFolderId)
             .map((w) => [w.variantId, w])
         );
         for (const w of wishlist) {
           if (w.folderId !== folderId) continue;
-          const existingInDefault = unfolderedWishByVariant.get(w.variantId);
-          if (existingInDefault) {
-            const mergedQty = clamp((existingInDefault.quantity || 1) + (w.quantity || 1), 1, 50);
-            existingInDefault.quantity = mergedQty;
-            batch.update(doc(db, 'users', activeUid, 'wishlist', existingInDefault.id), {
+          const existingInFallback = fallbackWishByVariant.get(w.variantId);
+          if (existingInFallback) {
+            const mergedQty = clamp((existingInFallback.quantity || 1) + (w.quantity || 1), 1, 50);
+            existingInFallback.quantity = mergedQty;
+            batch.update(doc(db, 'users', activeUid, 'wishlist', existingInFallback.id), {
               quantity: mergedQty,
               updatedAt: serverTimestamp(),
             });
             batch.delete(doc(db, 'users', activeUid, 'wishlist', w.id));
           } else {
-            const movedId = makeWishlistDocId(DEFAULT_FOLDER_ID, w.variantId);
+            const movedId = makeWishlistDocId(fallbackCardFolderId, w.variantId);
             batch.set(doc(db, 'users', activeUid, 'wishlist', movedId), {
               id: movedId,
               ownerId: activeUid,
               variantId: sanitizeStr(w.variantId, 80),
-              folderId: DEFAULT_FOLDER_ID,
+              folderId: fallbackCardFolderId,
               edition: w.edition,
               quantity: clamp(Math.round(w.quantity || 1), 1, 50),
               targetPriceIdr:
@@ -3621,24 +3895,29 @@ export function useHoloStore() {
             batch.delete(doc(db, 'users', activeUid, 'wishlist', w.id));
           }
         }
+
         batch.delete(doc(db, 'users', activeUid, 'folders', folderId));
         batch.commit().catch((err) => handleFirestoreError(err, OperationType.DELETE, path));
         return;
       }
 
       setLocalState((prev) => {
+        const nextFolders = prev.folders
+          .filter((f) => f.id !== folderId)
+          .map((f) => (f.parentId === folderId ? { ...f, parentId: fallbackParentId } : f));
+
         const nextWishlist: WishlistItem[] = [];
-        const movedToDefault: WishlistItem[] = [];
+        const movedToFallback: WishlistItem[] = [];
         for (const w of prev.wishlist) {
           if (w.folderId === folderId) {
-            movedToDefault.push(w);
+            movedToFallback.push(w);
           } else {
             nextWishlist.push(w);
           }
         }
-        for (const w of movedToDefault) {
+        for (const w of movedToFallback) {
           const existingIdx = nextWishlist.findIndex(
-            (x) => x.folderId === DEFAULT_FOLDER_ID && x.variantId === w.variantId
+            (x) => x.folderId === fallbackCardFolderId && x.variantId === w.variantId
           );
           if (existingIdx >= 0) {
             nextWishlist[existingIdx] = {
@@ -3652,24 +3931,25 @@ export function useHoloStore() {
           } else {
             nextWishlist.push({
               ...w,
-              id: makeWishlistDocId(DEFAULT_FOLDER_ID, w.variantId),
-              folderId: DEFAULT_FOLDER_ID,
+              id: makeWishlistDocId(fallbackCardFolderId, w.variantId),
+              folderId: fallbackCardFolderId,
             });
           }
         }
+
         return {
           ...prev,
-          folders: prev.folders.filter((f) => f.id !== folderId),
+          folders: nextFolders,
           portfolio: prev.portfolio.map((item) =>
             item.folderId === folderId
-              ? { ...item, folderId: DEFAULT_FOLDER_ID, binder: 'Unfoldered' }
+              ? { ...item, folderId: fallbackCardFolderId, binder: fallbackBinderName }
               : item
           ),
           wishlist: nextWishlist,
         };
       });
     },
-    [activeUid, portfolio, wishlist]
+    [activeUid, folders, portfolio, wishlist]
   );
 
   // Portfolio CRUD
@@ -3677,7 +3957,7 @@ export function useHoloStore() {
     (input: {
       variantId: string;
       edition: CardEdition;
-      condition: CardCondition;
+      condition?: CardCondition | string;
       quantity: number;
       buyPriceIdr: number;
       folderId?: string;
@@ -3720,7 +4000,6 @@ export function useHoloStore() {
           (item) =>
             item.variantId === input.variantId &&
             item.edition === input.edition &&
-            item.condition === input.condition &&
             item.folderId === targetFolder!.id
         );
 
@@ -3754,7 +4033,6 @@ export function useHoloStore() {
             ownerId: activeUid,
             variantId: sanitizeStr(input.variantId, 80),
             edition: input.edition,
-            condition: input.condition,
             quantity: qtyToAdd,
             buyPriceIdr: buyIdr,
             folderId: targetFolder.id,
@@ -3805,7 +4083,6 @@ export function useHoloStore() {
           (item) =>
             item.variantId === input.variantId &&
             item.edition === input.edition &&
-            item.condition === input.condition &&
             item.folderId === targetFolderId
         );
 
@@ -3824,7 +4101,6 @@ export function useHoloStore() {
           id: toSafeDocId(`item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
           variantId: input.variantId,
           edition: input.edition,
-          condition: input.condition,
           quantity: qtyToAdd,
           buyPriceIdr: buyIdr,
           folderId: targetFolderId,
@@ -4049,8 +4325,7 @@ export function useHoloStore() {
             i.id !== src.id &&
             i.folderId === targetFolder.id &&
             i.variantId === src.variantId &&
-            i.edition === src.edition &&
-            i.condition === src.condition
+            i.edition === src.edition
         );
 
         const pendingSrc = pendingPortfolioWritesRef.current.get(itemId);
@@ -4090,7 +4365,6 @@ export function useHoloStore() {
             ownerId: activeUid,
             variantId: sanitizeStr(src.variantId, 80),
             edition: src.edition,
-            condition: src.condition,
             quantity: qtyToMove,
             buyPriceIdr: Math.max(0, Math.round(src.buyPriceIdr)),
             folderId: targetFolder.id,
@@ -4129,8 +4403,7 @@ export function useHoloStore() {
             i.id !== src.id &&
             i.folderId === targetFolder.id &&
             i.variantId === src.variantId &&
-            i.edition === src.edition &&
-            i.condition === src.condition
+            i.edition === src.edition
         );
 
         const next = [...prev.portfolio];
@@ -4200,7 +4473,7 @@ export function useHoloStore() {
         >();
         for (const item of portfolio) {
           if (item.folderId === targetFolder.id) {
-            const key = `${item.variantId}|${item.edition}|${item.condition}`;
+            const key = `${item.variantId}|${item.edition}`;
             destByKey.set(key, {
               id: item.id,
               quantity: item.quantity,
@@ -4215,7 +4488,7 @@ export function useHoloStore() {
           if (pendingSrc?.timer) clearTimeout(pendingSrc.timer);
           pendingPortfolioWritesRef.current.delete(src.id);
 
-          const key = `${src.variantId}|${src.edition}|${src.condition}`;
+          const key = `${src.variantId}|${src.edition}`;
           const existingDest = destByKey.get(key);
           const srcRef = doc(db, 'users', activeUid, 'portfolio', src.id);
 
@@ -4269,14 +4542,14 @@ export function useHoloStore() {
           const idx = next.length;
           next.push(item);
           if (item.folderId === targetFolder.id) {
-            destByKey.set(`${item.variantId}|${item.edition}|${item.condition}`, idx);
+            destByKey.set(`${item.variantId}|${item.edition}`, idx);
           }
         }
 
         for (const item of prev.portfolio) {
           if (!idSet.has(item.id) || item.folderId === targetFolder.id) continue;
           movedCount += 1;
-          const key = `${item.variantId}|${item.edition}|${item.condition}`;
+          const key = `${item.variantId}|${item.edition}`;
           const existingIdx = destByKey.get(key);
           if (existingIdx !== undefined) {
             const dest = next[existingIdx];
@@ -4423,11 +4696,12 @@ export function useHoloStore() {
       entries: Array<{
         variantId: string;
         edition: CardEdition;
-        condition: CardCondition;
+        condition?: CardCondition;
         quantity: number;
         buyPriceIdr: number;
         folderId?: string;
         binder?: string;
+        subfolderName?: string;
         isPileFolder?: boolean;
       }>
     ) => {
@@ -4437,14 +4711,59 @@ export function useHoloStore() {
       });
       if (validEntries.length === 0) return;
 
+      const resolveSubfolder = (
+        parentFolder: PortfolioFolder,
+        rawSubName: string | undefined,
+        workingFolders: PortfolioFolder[],
+        onNewFolder?: (folder: PortfolioFolder) => void
+      ): PortfolioFolder => {
+        const cleanSub = rawSubName ? sanitizeStr(rawSubName, 60) : '';
+        if (!cleanSub || isDefaultFolderId(parentFolder.id)) return parentFolder;
+        const existingSub = workingFolders.find(
+          (f) =>
+            (f.parentId || null) === parentFolder.id &&
+            f.name.toLowerCase() === cleanSub.toLowerCase()
+        );
+        if (existingSub) return existingSub;
+        const subId = toSafeDocId(
+          `fld_${Date.now()}_${workingFolders.length}_${Math.random().toString(36).slice(2, 6)}`
+        );
+        const createdSub: PortfolioFolder = {
+          id: subId,
+          name: cleanSub,
+          isPile: parentFolder.isPile,
+          isDefault: false,
+          parentId: parentFolder.id,
+          createdAt: new Date().toISOString(),
+        };
+        workingFolders.push(createdSub);
+        onNewFolder?.(createdSub);
+        return createdSub;
+      };
+
       if (activeUid) {
         const batch = writeBatch(db);
         const workingFolders = [...folders];
         const createdFolderIds = new Set<string>();
         const existingMap = new Map<string, PortfolioItem>();
         for (const p of portfolio) {
-          existingMap.set(`${p.variantId}|${p.edition}|${p.condition}|${p.folderId}`, p);
+          existingMap.set(`${p.variantId}|${p.edition}|${p.folderId}`, p);
         }
+
+        const writeFolderDoc = (folder: PortfolioFolder) => {
+          if (createdFolderIds.has(folder.id)) return;
+          createdFolderIds.add(folder.id);
+          batch.set(doc(db, 'users', activeUid, 'folders', folder.id), {
+            id: folder.id,
+            ownerId: activeUid,
+            name: folder.name,
+            isPile: folder.isPile,
+            isDefault: false,
+            parentId: folder.parentId ?? null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        };
 
         for (const entry of validEntries.slice(0, 150)) {
           let targetFolder = entry.folderId
@@ -4453,7 +4772,7 @@ export function useHoloStore() {
           if (!targetFolder && entry.binder && entry.binder.trim()) {
             const clean = sanitizeStr(entry.binder, 60);
             targetFolder = workingFolders.find(
-              (f) => f.name.toLowerCase() === clean.toLowerCase()
+              (f) => !f.parentId && f.name.toLowerCase() === clean.toLowerCase()
             );
             if (!targetFolder && clean.toLowerCase() !== 'unfoldered') {
               const fid = toSafeDocId(`fld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
@@ -4462,21 +4781,11 @@ export function useHoloStore() {
                 name: clean,
                 isPile: Boolean(entry.isPileFolder),
                 isDefault: false,
+                parentId: null,
                 createdAt: new Date().toISOString(),
               };
               workingFolders.push(targetFolder);
-              if (!createdFolderIds.has(fid)) {
-                createdFolderIds.add(fid);
-                batch.set(doc(db, 'users', activeUid, 'folders', fid), {
-                  id: fid,
-                  ownerId: activeUid,
-                  name: clean,
-                  isPile: Boolean(entry.isPileFolder),
-                  isDefault: false,
-                  createdAt: serverTimestamp(),
-                  updatedAt: serverTimestamp(),
-                });
-              }
+              writeFolderDoc(targetFolder);
             }
           }
           if (!targetFolder) {
@@ -4484,7 +4793,14 @@ export function useHoloStore() {
               workingFolders.find((f) => f.id === DEFAULT_FOLDER_ID) || createDefaultFolder();
           }
 
-          const key = `${entry.variantId}|${entry.edition}|${entry.condition}|${targetFolder.id}`;
+          targetFolder = resolveSubfolder(
+            targetFolder,
+            entry.subfolderName,
+            workingFolders,
+            writeFolderDoc
+          );
+
+          const key = `${entry.variantId}|${entry.edition}|${targetFolder.id}`;
           const existing = existingMap.get(key);
           const qty = clamp(Math.round(entry.quantity || 1), 1, 999);
           const buyIdr = Math.max(0, Math.round(entry.buyPriceIdr || 0));
@@ -4502,7 +4818,6 @@ export function useHoloStore() {
               id: newId,
               variantId: sanitizeStr(entry.variantId, 80),
               edition: entry.edition,
-              condition: entry.condition,
               quantity: qty,
               buyPriceIdr: buyIdr,
               folderId: targetFolder.id,
@@ -4516,7 +4831,6 @@ export function useHoloStore() {
               ownerId: activeUid,
               variantId: created.variantId,
               edition: created.edition,
-              condition: created.condition,
               quantity: created.quantity,
               buyPriceIdr: created.buyPriceIdr,
               folderId: created.folderId,
@@ -4545,13 +4859,16 @@ export function useHoloStore() {
 
           if (!targetFolder && entry.binder && entry.binder.trim()) {
             const clean = sanitizeStr(entry.binder, 60);
-            targetFolder = nextFolders.find((f) => f.name.toLowerCase() === clean.toLowerCase());
+            targetFolder = nextFolders.find(
+              (f) => !f.parentId && f.name.toLowerCase() === clean.toLowerCase()
+            );
             if (!targetFolder && clean.toLowerCase() !== 'unfoldered') {
               targetFolder = {
                 id: toSafeDocId(`fld_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
                 name: clean,
                 isPile: Boolean(entry.isPileFolder),
                 isDefault: false,
+                parentId: null,
                 createdAt: new Date().toISOString(),
               };
               nextFolders.push(targetFolder);
@@ -4563,11 +4880,12 @@ export function useHoloStore() {
               nextFolders.find((f) => f.id === DEFAULT_FOLDER_ID) || createDefaultFolder();
           }
 
+          targetFolder = resolveSubfolder(targetFolder, entry.subfolderName, nextFolders);
+
           const idx = next.findIndex(
             (i) =>
               i.variantId === entry.variantId &&
               i.edition === entry.edition &&
-              i.condition === entry.condition &&
               i.folderId === targetFolder!.id
           );
           if (idx >= 0) {
@@ -4580,7 +4898,6 @@ export function useHoloStore() {
               id: toSafeDocId(`item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
               variantId: entry.variantId,
               edition: entry.edition,
-              condition: entry.condition,
               quantity: clamp(Math.round(entry.quantity || 1), 1, 999),
               buyPriceIdr: Math.max(0, Math.round(entry.buyPriceIdr || 0)),
               folderId: targetFolder.id,
@@ -4593,6 +4910,157 @@ export function useHoloStore() {
       });
     },
     [activeUid, folders, portfolio, variantMap]
+  );
+
+  // Import cards from a source folder (e.g. Support Staples) into a target deck folder, optionally with duplicate-checked custom quantities
+  const importFolderCards = useCallback(
+    async (
+      sourceFolderId: string,
+      targetFolderId: string,
+      customEntries?: Array<{
+        variantId: string;
+        edition: CardEdition;
+        quantity: number;
+        buyPriceIdr: number;
+        notes?: string;
+      }>
+    ): Promise<number> => {
+      if (!sourceFolderId || !targetFolderId || sourceFolderId === targetFolderId) return 0;
+      const targetFolder = folders.find((f) => f.id === targetFolderId);
+      if (!targetFolder) return 0;
+      const sourceCards = customEntries
+        ? customEntries.filter((e) => e.quantity > 0)
+        : portfolio.filter((item) => item.folderId === sourceFolderId);
+      if (sourceCards.length === 0) return 0;
+
+      const safeBinder = sanitizeStr(targetFolder.name, 60, 'Folder');
+
+      if (activeUid) {
+        const batch = writeBatch(db);
+        const existingInTarget = new Map<string, PortfolioItem>();
+        for (const item of portfolio) {
+          if (item.folderId === targetFolderId) {
+            existingInTarget.set(`${item.variantId}|${item.edition}`, item);
+          }
+        }
+
+        let addedCount = 0;
+        let cardIdx = 0;
+        for (const src of sourceCards) {
+          cardIdx++;
+          const key = `${src.variantId}|${src.edition}`;
+          const existing = existingInTarget.get(key);
+          if (existing) {
+            const mergedQty = clamp(existing.quantity + src.quantity, 1, 999);
+            const weightedBuy = Math.round(
+              (existing.buyPriceIdr * existing.quantity + src.buyPriceIdr * src.quantity) / mergedQty
+            );
+            batch.update(doc(db, 'users', activeUid, 'portfolio', existing.id), {
+              quantity: mergedQty,
+              buyPriceIdr: weightedBuy,
+              updatedAt: serverTimestamp(),
+            });
+            existing.quantity = mergedQty;
+          } else {
+            const newId = toSafeDocId(`item_${Date.now()}_${cardIdx}_${Math.random().toString(36).slice(2, 6)}`);
+            const created: PortfolioItem = {
+              id: newId,
+              variantId: src.variantId,
+              edition: src.edition,
+              quantity: src.quantity,
+              buyPriceIdr: src.buyPriceIdr,
+              folderId: targetFolderId,
+              binder: safeBinder,
+              addedAt: new Date().toISOString(),
+              notes: src.notes || '',
+            };
+            existingInTarget.set(key, created);
+            batch.set(doc(db, 'users', activeUid, 'portfolio', newId), {
+              id: newId,
+              ownerId: activeUid,
+              variantId: created.variantId,
+              edition: created.edition,
+              quantity: created.quantity,
+              buyPriceIdr: created.buyPriceIdr,
+              folderId: targetFolderId,
+              binder: safeBinder,
+              notes: created.notes || '',
+              addedAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          addedCount += src.quantity;
+        }
+
+        const existingImported = targetFolder.importedFolderIds || [];
+        if (!existingImported.includes(sourceFolderId)) {
+          const nextImported = [...existingImported, sourceFolderId].slice(0, 20);
+          batch.update(doc(db, 'users', activeUid, 'folders', targetFolderId), {
+            importedFolderIds: nextImported,
+            updatedAt: serverTimestamp(),
+          });
+        }
+
+        await batch
+          .commit()
+          .catch((err) => handleFirestoreError(err, OperationType.WRITE, `users/${activeUid}/portfolio`));
+        return addedCount;
+      }
+
+      let addedCount = 0;
+      setLocalState((prev) => {
+        const next = [...prev.portfolio];
+        const destByKey = new Map<string, number>();
+        for (let i = 0; i < next.length; i++) {
+          if (next[i].folderId === targetFolderId) {
+            destByKey.set(`${next[i].variantId}|${next[i].edition}`, i);
+          }
+        }
+
+        for (const src of sourceCards) {
+          const key = `${src.variantId}|${src.edition}`;
+          const existingIdx = destByKey.get(key);
+          if (existingIdx !== undefined) {
+            const dest = next[existingIdx];
+            const mergedQty = clamp(dest.quantity + src.quantity, 1, 999);
+            const weightedBuy = Math.round(
+              (dest.buyPriceIdr * dest.quantity + src.buyPriceIdr * src.quantity) / mergedQty
+            );
+            next[existingIdx] = { ...dest, quantity: mergedQty, buyPriceIdr: weightedBuy };
+          } else {
+            const newId = toSafeDocId(`item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`);
+            destByKey.set(key, next.length);
+            next.push({
+              id: newId,
+              variantId: src.variantId,
+              edition: src.edition,
+              quantity: src.quantity,
+              buyPriceIdr: src.buyPriceIdr,
+              folderId: targetFolderId,
+              binder: safeBinder,
+              addedAt: new Date().toISOString(),
+              notes: src.notes || '',
+            });
+          }
+          addedCount += src.quantity;
+        }
+
+        const existingImported = targetFolder.importedFolderIds || [];
+        const nextFolders = prev.folders.map((f) => {
+          if (f.id !== targetFolderId) return f;
+          if (existingImported.includes(sourceFolderId)) return f;
+          return {
+            ...f,
+            importedFolderIds: [...existingImported, sourceFolderId].slice(0, 20),
+          };
+        });
+
+        return { ...prev, folders: nextFolders, portfolio: next };
+      });
+
+      return addedCount;
+    },
+    [activeUid, folders, portfolio]
   );
 
   // Per-Folder Wishlist CRUD (each folder has its own independent wishlist & copy count!)
@@ -4678,6 +5146,7 @@ export function useHoloStore() {
         edition: CardEdition;
         quantity: number;
         folderId?: string;
+        subfolderName?: string;
         targetPriceIdr?: number | null;
       }>,
       newFolder?: { name: string; isPile?: boolean }
@@ -4695,19 +5164,78 @@ export function useHoloStore() {
         ? sanitizeStr(newFolder.name, 60, 'Imported Deck')
         : '';
 
+      const resolveWishSubfolder = (
+        baseFolderId: string,
+        rawSubName: string | undefined,
+        workingFolders: PortfolioFolder[],
+        onNewSub?: (folder: PortfolioFolder) => void
+      ): string => {
+        const cleanSub = rawSubName ? sanitizeStr(rawSubName, 60) : '';
+        if (!cleanSub || isDefaultFolderId(baseFolderId)) return baseFolderId;
+        const existingSub = workingFolders.find(
+          (f) =>
+            (f.parentId || null) === baseFolderId &&
+            f.name.toLowerCase() === cleanSub.toLowerCase()
+        );
+        if (existingSub) return existingSub.id;
+        const subId = toSafeDocId(
+          `fld_${Date.now()}_${workingFolders.length}_${Math.random().toString(36).slice(2, 6)}`
+        );
+        const baseFolder = workingFolders.find((f) => f.id === baseFolderId);
+        const createdSub: PortfolioFolder = {
+          id: subId,
+          name: cleanSub,
+          isPile: baseFolder ? baseFolder.isPile : false,
+          isDefault: false,
+          parentId: baseFolderId,
+          createdAt: new Date().toISOString(),
+        };
+        workingFolders.push(createdSub);
+        onNewSub?.(createdSub);
+        return subId;
+      };
+
       if (activeUid) {
         const batch = writeBatch(db);
+        const workingFolders: PortfolioFolder[] = [...folders];
+        const createdFolderIds = new Set<string>();
         if (createdFolderId && newFolder) {
+          const rootFolder: PortfolioFolder = {
+            id: createdFolderId,
+            name: createdFolderName,
+            isPile: Boolean(newFolder.isPile),
+            isDefault: false,
+            parentId: null,
+            createdAt: new Date().toISOString(),
+          };
+          workingFolders.push(rootFolder);
+          createdFolderIds.add(createdFolderId);
           batch.set(doc(db, 'users', activeUid, 'folders', createdFolderId), {
             id: createdFolderId,
             ownerId: activeUid,
             name: createdFolderName,
             isPile: Boolean(newFolder.isPile),
             isDefault: false,
+            parentId: null,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
         }
+
+        const writeSubfolderDoc = (sub: PortfolioFolder) => {
+          if (createdFolderIds.has(sub.id)) return;
+          createdFolderIds.add(sub.id);
+          batch.set(doc(db, 'users', activeUid, 'folders', sub.id), {
+            id: sub.id,
+            ownerId: activeUid,
+            name: sub.name,
+            isPile: sub.isPile,
+            isDefault: false,
+            parentId: sub.parentId ?? null,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        };
 
         const existingByKey = new Map(
           wishlist.map((w) => [`${w.folderId}::${w.variantId}`, { ...w }])
@@ -4728,11 +5256,17 @@ export function useHoloStore() {
         for (const entry of validEntries.slice(0, 100)) {
           const cleanVariantId = sanitizeStr(entry.variantId, 80);
           if (!cleanVariantId) continue;
-          const resolvedFolderId = createdFolderId
+          const baseFolderId = createdFolderId
             ? createdFolderId
-            : entry.folderId && folders.some((f) => f.id === entry.folderId)
+            : entry.folderId && workingFolders.some((f) => f.id === entry.folderId)
             ? entry.folderId
             : DEFAULT_FOLDER_ID;
+          const resolvedFolderId = resolveWishSubfolder(
+            baseFolderId,
+            entry.subfolderName,
+            workingFolders,
+            writeSubfolderDoc
+          );
           const key = `${resolvedFolderId}::${cleanVariantId}`;
           const addQty = clamp(Math.round(entry.quantity || 1), 1, 50);
           const prev = groupedEntries.get(key);
@@ -4785,7 +5319,7 @@ export function useHoloStore() {
       }
 
       setLocalState((prev) => {
-        const nextFolders = createdFolderId
+        const nextFolders: PortfolioFolder[] = createdFolderId
           ? [
               ...prev.folders,
               {
@@ -4793,18 +5327,24 @@ export function useHoloStore() {
                 name: createdFolderName,
                 isPile: Boolean(newFolder?.isPile),
                 isDefault: false,
+                parentId: null,
                 createdAt: new Date().toISOString(),
               },
             ]
-          : prev.folders;
+          : [...prev.folders];
         const nextWishlist = [...prev.wishlist];
         for (const entry of validEntries) {
           const addQty = clamp(Math.round(entry.quantity || 1), 1, 50);
-          const resolvedFolderId = createdFolderId
+          const baseFolderId = createdFolderId
             ? createdFolderId
             : entry.folderId && nextFolders.some((f) => f.id === entry.folderId)
             ? entry.folderId
             : DEFAULT_FOLDER_ID;
+          const resolvedFolderId = resolveWishSubfolder(
+            baseFolderId,
+            entry.subfolderName,
+            nextFolders
+          );
           const idx = nextWishlist.findIndex(
             (w) => w.variantId === entry.variantId && w.folderId === resolvedFolderId
           );
@@ -5079,6 +5619,264 @@ export function useHoloStore() {
       }
     },
     [folders, addToPortfolio, removeWishlistItem, updateWishlistItem]
+  );
+
+  const captureCollectionSnapshot = useCallback((): CollectionSnapshot => {
+    return {
+      folders: folders.map((f) => ({
+        ...f,
+        ...(Array.isArray(f.importedFolderIds)
+          ? { importedFolderIds: [...f.importedFolderIds] }
+          : {}),
+      })),
+      portfolio: portfolio.map((p) => ({ ...p })),
+      wishlist: wishlist.map((w) => ({ ...w })),
+    };
+  }, [folders, portfolio, wishlist]);
+
+  const restoreCollectionSnapshot = useCallback(
+    async (snap: CollectionSnapshot): Promise<boolean> => {
+      for (const pending of pendingPortfolioWritesRef.current.values()) {
+        if (pending.timer) clearTimeout(pending.timer);
+      }
+      pendingPortfolioWritesRef.current.clear();
+      for (const pending of pendingWishlistWritesRef.current.values()) {
+        if (pending.timer) clearTimeout(pending.timer);
+      }
+      pendingWishlistWritesRef.current.clear();
+
+      if (!activeUid) {
+        setLocalState((prev) => ({
+          ...prev,
+          folders: snap.folders.map((f) => ({ ...f })),
+          portfolio: snap.portfolio.map((p) => ({ ...p })),
+          wishlist: snap.wishlist.map((w) => ({ ...w })),
+        }));
+        return true;
+      }
+
+      const curFoldersMap = new Map(folders.map((f) => [f.id, f]));
+      const curPortfolioMap = new Map(portfolio.map((p) => [p.id, p]));
+      const curWishlistMap = new Map(wishlist.map((w) => [w.id, w]));
+
+      const snapFoldersMap = new Map(snap.folders.map((f) => [f.id, f]));
+      const snapPortfolioMap = new Map(snap.portfolio.map((p) => [p.id, p]));
+      const snapWishlistMap = new Map(snap.wishlist.map((w) => [w.id, w]));
+
+      setCloudFolders(snap.folders);
+      setCloudPortfolio(snap.portfolio);
+      setCloudWishlist(snap.wishlist);
+
+      try {
+        type OpFn = (batch: ReturnType<typeof writeBatch>) => void;
+        const commitOps = async (ops: OpFn[]) => {
+          for (let i = 0; i < ops.length; i += 360) {
+            const batch = writeBatch(db);
+            for (const op of ops.slice(i, i + 360)) {
+              op(batch);
+            }
+            await batch.commit();
+          }
+        };
+
+        // Phase 1: Re-create or update snapshot folders first so folder existence checks pass
+        const folderWriteOps: OpFn[] = [];
+        for (const sf of snap.folders) {
+          const cf = curFoldersMap.get(sf.id);
+          const cleanName = sanitizeStr(sf.name, 60, 'Folder');
+          if (!cf) {
+            folderWriteOps.push((batch) => {
+              batch.set(doc(db, 'users', activeUid, 'folders', sf.id), {
+                id: sf.id,
+                ownerId: activeUid,
+                name: cleanName,
+                isPile: Boolean(sf.isPile),
+                isDefault: Boolean(sf.isDefault),
+                parentId: sf.parentId ?? null,
+                ...(typeof sf.sortOrder === 'number'
+                  ? { sortOrder: Math.max(0, Math.round(sf.sortOrder)) }
+                  : {}),
+                ...(sf.cardSortMode ? { cardSortMode: sf.cardSortMode } : {}),
+                excludeFromValuation: Boolean(sf.excludeFromValuation),
+                ...(Array.isArray(sf.importedFolderIds)
+                  ? { importedFolderIds: sf.importedFolderIds.slice(0, 20) }
+                  : {}),
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            });
+          } else if (
+            cf.name !== sf.name ||
+            cf.isPile !== sf.isPile ||
+            (cf.parentId ?? null) !== (sf.parentId ?? null) ||
+            cf.sortOrder !== sf.sortOrder ||
+            cf.cardSortMode !== sf.cardSortMode ||
+            Boolean(cf.excludeFromValuation) !== Boolean(sf.excludeFromValuation) ||
+            JSON.stringify(cf.importedFolderIds || []) !== JSON.stringify(sf.importedFolderIds || [])
+          ) {
+            folderWriteOps.push((batch) => {
+              batch.update(doc(db, 'users', activeUid, 'folders', sf.id), {
+                ...(isDefaultFolderId(sf.id)
+                  ? {}
+                  : { name: cleanName, parentId: sf.parentId ?? null }),
+                isPile: Boolean(sf.isPile),
+                ...(typeof sf.sortOrder === 'number'
+                  ? { sortOrder: Math.max(0, Math.round(sf.sortOrder)) }
+                  : {}),
+                ...(sf.cardSortMode ? { cardSortMode: sf.cardSortMode } : {}),
+                excludeFromValuation: Boolean(sf.excludeFromValuation),
+                ...(Array.isArray(sf.importedFolderIds)
+                  ? { importedFolderIds: sf.importedFolderIds.slice(0, 20) }
+                  : {}),
+                updatedAt: serverTimestamp(),
+              });
+            });
+          }
+        }
+        if (folderWriteOps.length > 0) {
+          await commitOps(folderWriteOps);
+        }
+
+        // Phase 2: Restore portfolio and wishlist items
+        const itemOps: OpFn[] = [];
+        for (const cp of portfolio) {
+          if (!snapPortfolioMap.has(cp.id)) {
+            itemOps.push((batch) => {
+              batch.delete(doc(db, 'users', activeUid, 'portfolio', cp.id));
+            });
+          }
+        }
+        for (const sp of snap.portfolio) {
+          const cp = curPortfolioMap.get(sp.id);
+          const safeFolderId = snapFoldersMap.has(sp.folderId) ? sp.folderId : DEFAULT_FOLDER_ID;
+          const safeBinder = sanitizeStr(
+            snapFoldersMap.get(safeFolderId)?.name || sp.binder || 'Unfoldered',
+            60,
+            'Unfoldered'
+          );
+          const safeNotes = sanitizeStr(sp.notes || '', 300);
+          const safeQty = clamp(Math.round(sp.quantity || 1), 1, 999);
+          const safeBuy = clamp(Math.round(sp.buyPriceIdr || 0), 0, 10000000000);
+          if (!cp) {
+            itemOps.push((batch) => {
+              batch.set(doc(db, 'users', activeUid, 'portfolio', sp.id), {
+                id: sp.id,
+                ownerId: activeUid,
+                variantId: sanitizeStr(sp.variantId, 80),
+                edition: sanitizeEdition(sp.edition),
+                quantity: safeQty,
+                buyPriceIdr: safeBuy,
+                folderId: safeFolderId,
+                binder: safeBinder,
+                ...(typeof sp.sortOrder === 'number'
+                  ? { sortOrder: clamp(Math.round(sp.sortOrder), 0, 100000) }
+                  : {}),
+                notes: safeNotes,
+                addedAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            });
+          } else if (
+            cp.edition !== sp.edition ||
+            cp.quantity !== safeQty ||
+            cp.buyPriceIdr !== safeBuy ||
+            cp.folderId !== safeFolderId ||
+            cp.binder !== safeBinder ||
+            cp.sortOrder !== sp.sortOrder ||
+            (cp.notes || '') !== safeNotes
+          ) {
+            itemOps.push((batch) => {
+              batch.update(doc(db, 'users', activeUid, 'portfolio', sp.id), {
+                edition: sanitizeEdition(sp.edition),
+                quantity: safeQty,
+                buyPriceIdr: safeBuy,
+                folderId: safeFolderId,
+                binder: safeBinder,
+                ...(typeof sp.sortOrder === 'number'
+                  ? { sortOrder: clamp(Math.round(sp.sortOrder), 0, 100000) }
+                  : {}),
+                notes: safeNotes,
+                updatedAt: serverTimestamp(),
+              });
+            });
+          }
+        }
+
+        for (const cw of wishlist) {
+          if (!snapWishlistMap.has(cw.id)) {
+            itemOps.push((batch) => {
+              batch.delete(doc(db, 'users', activeUid, 'wishlist', cw.id));
+            });
+          }
+        }
+        for (const sw of snap.wishlist) {
+          const cw = curWishlistMap.get(sw.id);
+          const safeFolderId = snapFoldersMap.has(sw.folderId) ? sw.folderId : DEFAULT_FOLDER_ID;
+          const safeQty = clamp(Math.round(sw.quantity || 1), 1, 50);
+          const safeTarget =
+            typeof sw.targetPriceIdr === 'number' && Number.isFinite(sw.targetPriceIdr)
+              ? clamp(Math.round(sw.targetPriceIdr), 0, 10000000000)
+              : null;
+          const safeNotes = sanitizeStr(sw.notes || '', 300);
+          if (!cw) {
+            itemOps.push((batch) => {
+              batch.set(doc(db, 'users', activeUid, 'wishlist', sw.id), {
+                id: sw.id,
+                ownerId: activeUid,
+                variantId: sanitizeStr(sw.variantId, 80),
+                folderId: safeFolderId,
+                edition: sanitizeEdition(sw.edition),
+                quantity: safeQty,
+                targetPriceIdr: safeTarget,
+                notes: safeNotes,
+                addedAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            });
+          } else if (
+            cw.folderId !== safeFolderId ||
+            cw.edition !== sw.edition ||
+            cw.quantity !== safeQty ||
+            (cw.targetPriceIdr ?? null) !== safeTarget ||
+            (cw.notes || '') !== safeNotes
+          ) {
+            itemOps.push((batch) => {
+              batch.update(doc(db, 'users', activeUid, 'wishlist', sw.id), {
+                folderId: safeFolderId,
+                edition: sanitizeEdition(sw.edition),
+                quantity: safeQty,
+                targetPriceIdr: safeTarget,
+                notes: safeNotes,
+                updatedAt: serverTimestamp(),
+              });
+            });
+          }
+        }
+
+        if (itemOps.length > 0) {
+          await commitOps(itemOps);
+        }
+
+        // Phase 3: Remove any extra folders created after the snapshot
+        const folderDeleteOps: OpFn[] = [];
+        for (const cf of folders) {
+          if (!snapFoldersMap.has(cf.id) && !isDefaultFolderId(cf.id)) {
+            folderDeleteOps.push((batch) => {
+              batch.delete(doc(db, 'users', activeUid, 'folders', cf.id));
+            });
+          }
+        }
+        if (folderDeleteOps.length > 0) {
+          await commitOps(folderDeleteOps);
+        }
+
+        return true;
+      } catch (err) {
+        handleFirestoreError(err, OperationType.WRITE, `users/${activeUid}/portfolio`);
+        return false;
+      }
+    },
+    [activeUid, folders, portfolio, wishlist]
   );
 
   // Active collector handle (cloud displayName when signed in, local handle in guest mode)
@@ -7352,9 +8150,14 @@ export function useHoloStore() {
     setPreferredLang,
     toggleTheme,
     createFolder,
+    updateFolder,
     renameFolder,
     toggleFolderPile,
     deleteFolder,
+    reorderFolders,
+    reorderPortfolioItems,
+    reorderWishlistItems,
+    importFolderCards,
     addToPortfolio,
     updatePortfolioItem,
     removePortfolioItem,
@@ -7377,5 +8180,7 @@ export function useHoloStore() {
     interestedListingIds,
     togglingInterestId,
     toggleListingInterest,
+    captureCollectionSnapshot,
+    restoreCollectionSnapshot,
   };
 }

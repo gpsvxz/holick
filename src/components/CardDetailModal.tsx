@@ -27,7 +27,6 @@ import {
 import {
   DEFAULT_FOLDER_ID,
   SOLD_FOLDER_ID,
-  type CardCondition,
   type CardEdition,
   type CardHistoryResponse,
   type CardVariant,
@@ -51,6 +50,8 @@ import {
   getCardImageUrl,
   isSafeExternalUrl,
 } from '../utils/pricing';
+import { formatFolderPath } from '../utils/folderTree';
+import { getCardFoilTier, getFoilTierLabel } from '../utils/foil';
 import {
   CardAvailabilityBadges,
   EditionBadge,
@@ -76,7 +77,6 @@ interface CardDetailModalProps {
   onAddToPortfolio: (input: {
     variantId: string;
     edition: CardEdition;
-    condition: CardCondition;
     quantity: number;
     buyPriceIdr: number;
     folderId: string;
@@ -135,7 +135,6 @@ export function CardDetailModal({
 
   // Shared defaults for adding to portfolio folders
   const [edition, setEdition] = useState<CardEdition>('JP');
-  const [condition, setCondition] = useState<CardCondition>('Raw NM');
   const [buyPriceIdr, setBuyPriceIdr] = useState(0);
   const [imageActionBusy, setImageActionBusy] = useState<'offline' | 'download' | null>(null);
   const [imageLoadedOverride, setImageLoadedOverride] = useState(false);
@@ -151,7 +150,6 @@ export function CardDetailModal({
     setArtLang(preferredLang);
     const defaultEd: CardEdition = preferredLang === 'en' ? 'EN' : 'JP';
     setEdition(defaultEd);
-    setCondition('Raw NM');
     const p = computeVariantPrices(variant, rates, defaultEd);
     setBuyPriceIdr(p.primaryIdr ?? 0);
     setImageLoadedOverride(false);
@@ -424,7 +422,7 @@ export function CardDetailModal({
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
             {/* Left Column: Artwork + Variant Switcher + Card Info */}
             <div className="lg:col-span-4 space-y-4">
-              <div className="overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
+              <div className="foil-interactive overflow-hidden rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-950">
                 <CardImage
                   variant={variant}
                   preferredLang={artLang}
@@ -560,6 +558,12 @@ export function CardDetailModal({
 
               {/* Compact Specs */}
               <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 p-4 space-y-2 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-500">Finish</span>
+                  <span className="font-medium text-slate-900 dark:text-slate-100">
+                    {getFoilTierLabel(getCardFoilTier(variant))}
+                  </span>
+                </div>
                 <div className="flex justify-between">
                   <span className="text-slate-500">Colors</span>
                   <span className="font-medium capitalize text-slate-900 dark:text-slate-100">
@@ -853,7 +857,7 @@ export function CardDetailModal({
                 </div>
 
                 {/* Shared Defaults for New Folder Additions */}
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">Edition</label>
                     <select
@@ -869,21 +873,6 @@ export function CardDetailModal({
                     >
                       <option value="JP">JP{!hasJp ? ' (Not Available)' : ''}</option>
                       <option value="EN">EN{!hasEn ? ' (Not Available)' : ''}</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">Condition</label>
-                    <select
-                      value={condition}
-                      onChange={(e) => setCondition(e.target.value as CardCondition)}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="Raw NM">Raw NM</option>
-                      <option value="Raw LP">Raw LP</option>
-                      <option value="PSA 10">PSA 10</option>
-                      <option value="PSA 9">PSA 9</option>
-                      <option value="BGS 9.5">BGS 9.5</option>
-                      <option value="CGC 10">CGC 10</option>
                     </select>
                   </div>
                   <div>
@@ -932,7 +921,7 @@ export function CardDetailModal({
                 <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-3">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-                      Portfolio by Folder ({edition} · {condition})
+                      Portfolio by Folder ({edition})
                     </span>
                     {totalOwnedQty > 0 && (
                       <span className="font-mono text-slate-500 tabular-nums">
@@ -943,10 +932,7 @@ export function CardDetailModal({
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {folders.map((f) => {
                       const folderEntries = portfolioItems.filter((p) => p.folderId === f.id);
-                      const entry =
-                        folderEntries.find(
-                          (p) => p.edition === edition && p.condition === condition
-                        ) || folderEntries.find((p) => p.edition === edition);
+                      const entry = folderEntries.find((p) => p.edition === edition);
                       const otherQty = folderEntries
                         .filter((p) => p.id !== entry?.id)
                         .reduce((s, p) => s + (p.quantity || 1), 0);
@@ -977,7 +963,7 @@ export function CardDetailModal({
                                       : 'text-slate-900 dark:text-slate-100'
                                 }`}
                               >
-                                {f.name}
+                                {formatFolderPath(folders, f.id)}
                               </span>
                               {isUnfoldered && (
                                 <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-700 dark:text-amber-300 shrink-0">
@@ -992,7 +978,7 @@ export function CardDetailModal({
                             </div>
                             <div className="font-mono text-[10px] text-slate-500 truncate">
                               {f.isPile ? 'Pile' : 'Deck'}
-                              {entry ? ` · ${entry.edition} ${entry.condition}` : ''}
+                              {entry ? ` · ${entry.edition}` : ''}
                               {otherQty > 0 ? ` (+${otherQty} other)` : ''}
                             </div>
                           </div>
@@ -1064,7 +1050,6 @@ export function CardDetailModal({
                                 onAddToPortfolio({
                                   variantId: variant.id,
                                   edition,
-                                  condition,
                                   quantity: 1,
                                   buyPriceIdr: Math.max(0, buyPriceIdr),
                                   folderId: f.id,

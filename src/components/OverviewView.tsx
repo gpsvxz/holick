@@ -1,21 +1,43 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  Camera,
+  Check,
+  Download,
   FileSpreadsheet,
   Plus,
   Search,
   SlidersHorizontal,
+  TrendingUp,
 } from 'lucide-react';
 import {
+  Area,
+  AreaChart,
+  CartesianGrid,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import {
   SOLD_FOLDER_ID,
+  STAPLES_FOLDER_ID,
   type ActiveTab,
   type CardEdition,
   type CardVariant,
   type ExchangeRates,
   type MarketStats,
+  type PortfolioFolder,
   type PortfolioItem,
   type ProductInfo,
 } from '../types';
+import {
+  exportSnapshotsCsv,
+  loadPortfolioSnapshots,
+  recordManualSnapshot,
+  upsertTodaySnapshot,
+  type PortfolioSnapshotPoint,
+} from '../utils/portfolioSnapshots';
 import {
   computeVariantPrices,
   formatIdr,
@@ -31,6 +53,7 @@ interface OverviewViewProps {
   stats: MarketStats | null;
   variantMap: Map<string, CardVariant>;
   portfolio: PortfolioItem[];
+  folders?: PortfolioFolder[];
   rates: ExchangeRates;
   preferredLang: 'jp' | 'en';
   theme: 'dark' | 'light';
@@ -43,12 +66,71 @@ interface OverviewViewProps {
   onQuickSearch: (query: string) => void;
 }
 
+interface SnapshotChartRow extends PortfolioSnapshotPoint {
+  shortDate: string;
+  pnlIdr: number;
+}
+
+function SnapshotTooltip({
+  active,
+  payload,
+}: {
+  active?: boolean;
+  payload?: Array<{ payload?: SnapshotChartRow }>;
+}) {
+  if (!active || !payload || payload.length === 0) return null;
+  const row = payload[0]?.payload;
+  if (!row) return null;
+
+  return (
+    <div className="rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-3.5 py-2.5 shadow-lg text-xs">
+      <div className="font-mono font-semibold text-slate-900 dark:text-slate-100 mb-1.5">
+        {row.dateKey}
+      </div>
+      <div className="space-y-1 font-mono tabular-nums">
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-sky-600 dark:text-sky-400">Market Value</span>
+          <span className="font-semibold text-slate-950 dark:text-white">
+            {formatIdr(row.marketValueIdr)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4">
+          <span className="text-slate-500 dark:text-slate-400">Cost Basis</span>
+          <span className="font-medium text-slate-700 dark:text-slate-300">
+            {formatIdr(row.costBasisIdr)}
+          </span>
+        </div>
+        <div className="flex items-center justify-between gap-4 border-t border-slate-100 dark:border-slate-800 pt-1">
+          <span className="text-slate-500 dark:text-slate-400">Unrealized P&amp;L</span>
+          <span
+            className={`font-semibold ${
+              row.pnlIdr > 0
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : row.pnlIdr < 0
+                ? 'text-rose-600 dark:text-rose-400'
+                : 'text-slate-600 dark:text-slate-300'
+            }`}
+          >
+            {row.pnlIdr > 0 ? '+' : ''}
+            {formatIdr(row.pnlIdr)}
+          </span>
+        </div>
+        <div className="text-[11px] text-slate-400 dark:text-slate-500 pt-0.5">
+          {row.totalCopies} copies · {row.uniqueCount} unique
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function OverviewView({
   variants,
   stats,
   variantMap,
   portfolio,
+  folders = [],
   rates,
+  theme,
   onSelectCard,
   onQuickAdd,
   onNavigateTab,
@@ -56,7 +138,7 @@ export function OverviewView({
   onOpenDeckImport,
   onQuickSearch,
 }: OverviewViewProps) {
-  // Real-time active portfolio valuation metrics (excludes Sold folder)
+  // Real-time active portfolio valuation metrics (excludes Sold, Support Staples, and excluded folders)
   const portfolioSummary = useMemo(() => {
     let totalValueIdr = 0;
     let totalCostIdr = 0;
@@ -65,8 +147,15 @@ export function OverviewView({
     let jpSubtotalIdr = 0;
     let usSubtotalIdr = 0;
 
+    const excludedIds = new Set<string>([SOLD_FOLDER_ID, STAPLES_FOLDER_ID]);
+    for (const f of folders) {
+      if (f.excludeFromValuation) {
+        excludedIds.add(f.id);
+      }
+    }
+
     for (const item of portfolio) {
-      if (item.folderId === SOLD_FOLDER_ID) continue;
+      if (excludedIds.has(item.folderId)) continue;
       const variant = variantMap.get(item.variantId);
       if (!variant) continue;
       const p = computeVariantPrices(variant, rates, item.edition);
@@ -96,7 +185,55 @@ export function OverviewView({
       jpSubtotalIdr,
       usSubtotalIdr,
     };
-  }, [portfolio, variantMap, rates]);
+  }, [portfolio, folders, variantMap, rates]);
+
+  const [snapshots, setSnapshots] = useState<PortfolioSnapshotPoint[]>(() =>
+    loadPortfolioSnapshots()
+  );
+  const [snapshotJustSaved, setSnapshotJustSaved] = useState(false);
+
+  useEffect(() => {
+    if (portfolioSummary.totalCopies <= 0 && portfolioSummary.totalValueIdr <= 0) {
+      return;
+    }
+    const next = upsertTodaySnapshot({
+      marketValueIdr: portfolioSummary.totalValueIdr,
+      costBasisIdr: portfolioSummary.totalCostIdr,
+      totalCopies: portfolioSummary.totalCopies,
+      uniqueCount: portfolioSummary.uniqueCount,
+    });
+    setSnapshots(next);
+  }, [
+    portfolioSummary.totalValueIdr,
+    portfolioSummary.totalCostIdr,
+    portfolioSummary.totalCopies,
+    portfolioSummary.uniqueCount,
+  ]);
+
+  useEffect(() => {
+    if (!snapshotJustSaved) return;
+    const timer = window.setTimeout(() => setSnapshotJustSaved(false), 2400);
+    return () => window.clearTimeout(timer);
+  }, [snapshotJustSaved]);
+
+  const chartData = useMemo<SnapshotChartRow[]>(() => {
+    return snapshots.map((point) => ({
+      ...point,
+      shortDate: point.dateKey.length >= 10 ? point.dateKey.slice(5) : point.dateKey,
+      pnlIdr: point.marketValueIdr - point.costBasisIdr,
+    }));
+  }, [snapshots]);
+
+  const handleSaveSnapshot = () => {
+    const next = recordManualSnapshot({
+      marketValueIdr: portfolioSummary.totalValueIdr,
+      costBasisIdr: portfolioSummary.totalCostIdr,
+      totalCopies: portfolioSummary.totalCopies,
+      uniqueCount: portfolioSummary.uniqueCount,
+    });
+    setSnapshots(next);
+    setSnapshotJustSaved(true);
+  };
 
   // Top Valued JP Cards (Yuyu-tei)
   const topJpCards = useMemo(() => {
@@ -275,6 +412,148 @@ export function OverviewView({
             <span>{stats ? `${stats.pricedUs.toLocaleString()} EN` : '—'}</span>
           </div>
         </div>
+      </section>
+
+      {/* Portfolio Value vs. Cost Basis Snapshot History */}
+      <section
+        aria-label="Portfolio Value History"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5"
+      >
+        <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between border-b border-slate-200 dark:border-slate-800 pb-4">
+          <div className="space-y-1">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="h-4 w-4 text-sky-600 dark:text-sky-400" />
+              <h2 className="font-display text-base font-bold text-slate-950 dark:text-white">
+                Portfolio Value vs. Cost Basis History
+              </h2>
+            </div>
+            <p className="text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-mono tabular-nums">
+                {snapshots.length} daily snapshot{snapshots.length === 1 ? '' : 's'}
+              </span>
+              <span className="mx-1.5 text-slate-400 dark:text-slate-600">·</span>
+              <span>Excludes Sold &amp; Support Staples folders</span>
+              {snapshots.length === 1 && (
+                <>
+                  <span className="mx-1.5 text-slate-400 dark:text-slate-600">·</span>
+                  <span>Multi-day curve builds automatically as prices and cards update</span>
+                </>
+              )}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-3 text-xs text-slate-600 dark:text-slate-400 mr-1">
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-sky-500" aria-hidden="true" />
+                <span>Market</span>
+              </span>
+              <span className="inline-flex items-center gap-1.5">
+                <span className="h-2 w-2 rounded-full bg-slate-400 dark:bg-slate-500" aria-hidden="true" />
+                <span>Cost Basis</span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={handleSaveSnapshot}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              {snapshotJustSaved ? (
+                <>
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  <span>Saved</span>
+                </>
+              ) : (
+                <>
+                  <Camera className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400" />
+                  <span>Save Snapshot</span>
+                </>
+              )}
+            </button>
+
+            <button
+              type="button"
+              disabled={snapshots.length === 0}
+              onClick={() => exportSnapshotsCsv(snapshots)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>Export History CSV</span>
+            </button>
+          </div>
+        </div>
+
+        {chartData.length === 0 ? (
+          <div className="py-12 px-4 text-center text-xs text-slate-500 dark:text-slate-400">
+            No valuation snapshots recorded yet. Add cards to your portfolio or click{' '}
+            <span className="font-semibold text-slate-700 dark:text-slate-200">Save Snapshot</span>{' '}
+            to start tracking market value against cost basis.
+          </div>
+        ) : (
+          <div className="mt-4 h-60 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={chartData} margin={{ top: 8, right: 12, left: 4, bottom: 0 }}>
+                <defs>
+                  <linearGradient id="overviewMarketFill" x1="0" y1="0" x2="0" y2="1">
+                    <stop
+                      offset="5%"
+                      stopColor={theme === 'dark' ? '#38BDF8' : '#0284C7'}
+                      stopOpacity={0.28}
+                    />
+                    <stop
+                      offset="95%"
+                      stopColor={theme === 'dark' ? '#38BDF8' : '#0284C7'}
+                      stopOpacity={0.02}
+                    />
+                  </linearGradient>
+                </defs>
+                <CartesianGrid
+                  strokeDasharray="3 3"
+                  stroke={theme === 'dark' ? '#1E293B' : '#E2E8F0'}
+                  vertical={false}
+                />
+                <XAxis
+                  dataKey="shortDate"
+                  stroke={theme === 'dark' ? '#94A3B8' : '#64748B'}
+                  tick={{ fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                />
+                <YAxis
+                  stroke={theme === 'dark' ? '#94A3B8' : '#64748B'}
+                  tick={{ fontSize: 11 }}
+                  tickLine={false}
+                  axisLine={false}
+                  width={76}
+                  tickFormatter={(val: number) => formatIdr(val, true)}
+                />
+                <Tooltip content={<SnapshotTooltip />} />
+                <Area
+                  type="monotone"
+                  dataKey="costBasisIdr"
+                  name="Cost Basis"
+                  stroke={theme === 'dark' ? '#94A3B8' : '#64748B'}
+                  strokeWidth={1.75}
+                  strokeDasharray="5 4"
+                  fill="none"
+                  dot={{ r: chartData.length === 1 ? 4 : 2 }}
+                  activeDot={{ r: 5 }}
+                />
+                <Area
+                  type="monotone"
+                  dataKey="marketValueIdr"
+                  name="Market Value"
+                  stroke={theme === 'dark' ? '#38BDF8' : '#0284C7'}
+                  strokeWidth={2.25}
+                  fill="url(#overviewMarketFill)"
+                  dot={{ r: chartData.length === 1 ? 4 : 2.5 }}
+                  activeDot={{ r: 5.5 }}
+                />
+              </AreaChart>
+            </ResponsiveContainer>
+          </div>
+        )}
       </section>
 
       {/* Top Valued Hololive OCG Cards — Separated JP & EN Leaderboards */}

@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  ArrowDown,
+  ArrowRightLeft,
+  ArrowUp,
   BookOpen,
+  Bookmark,
   Check,
   CheckSquare,
   ChevronDown,
@@ -8,24 +12,31 @@ import {
   ChevronRight,
   ChevronUp,
   Copy,
+  Dices,
   Download,
+  Eye,
+  EyeOff,
   FileSpreadsheet,
   Folder,
   FolderInput,
   FolderOpen,
   FolderPlus,
   Grid3x3,
+  GripVertical,
   Heart,
   Layers,
   LayoutGrid,
   LayoutList,
   List,
   Minus,
+  PackagePlus,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
+  ShieldCheck,
   Sparkles,
   Square,
   Table2,
@@ -45,11 +56,14 @@ import {
 import {
   DEFAULT_FOLDER_ID,
   SOLD_FOLDER_ID,
+  STAPLES_FOLDER_ID,
+  isDefaultFolderId,
   type CardCategory,
   type CardCondition,
   type CardEdition,
   type CardVariant,
   type ExchangeRates,
+  type PortfolioCardSortMode,
   type PortfolioFolder,
   type PortfolioItem,
   type PortfolioViewMode,
@@ -57,15 +71,32 @@ import {
 } from '../types';
 import {
   RARITY_RANK,
+  compareCardsByNumberThenRarity,
   computeVariantPrices,
   formatIdr,
   formatJpy,
   formatUsd,
 } from '../utils/pricing';
+import {
+  buildFolderTree,
+  flattenFolderTree,
+  formatFolderPath,
+  getAllFolderAndDescendantIds,
+  getDescendantFolderIds,
+  getFolderBreadcrumbs,
+} from '../utils/folderTree';
+import {
+  matchesHolomemBloomFilter,
+  matchesSupportSubtypeFilter,
+  type HolomemBloomFilter,
+  type SupportSubtypeFilter,
+} from '../utils/cardFilters';
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
+import { DeckInspectorModal } from './DeckInspectorModal';
 import { NumericInput } from './NumericInput';
 import { PortfolioMoveModal } from './PortfolioMoveModal';
+import { StapleImportModal, type StapleImportEntry } from './StapleImportModal';
 
 interface PortfolioViewProps {
   folders: PortfolioFolder[];
@@ -77,10 +108,21 @@ interface PortfolioViewProps {
   preferredLang: 'jp' | 'en';
   theme: 'dark' | 'light';
   onSelectCard: (variant: CardVariant) => void;
-  onCreateFolder: (name: string, isPile: boolean) => string;
+  onCreateFolder: (name: string, isPile: boolean, parentId?: string | null) => string;
+  onUpdateFolder: (
+    folderId: string,
+    patch: Partial<Omit<PortfolioFolder, 'id' | 'createdAt'>>
+  ) => void;
   onRenameFolder: (folderId: string, name: string) => void;
   onToggleFolderPile: (folderId: string, nextValue?: boolean) => void;
   onDeleteFolder: (folderId: string) => void;
+  onReorderFolders: (orderedSiblingIds: string[]) => void;
+  onReorderPortfolioItems: (orderedIds: string[], folderId?: string) => void;
+  onImportFolderCards: (
+    sourceFolderId: string,
+    targetFolderId: string,
+    customEntries?: StapleImportEntry[]
+  ) => Promise<number>;
   onUpdateItem: (
     id: string,
     patch: Partial<Omit<PortfolioItem, 'id' | 'variantId'>>
@@ -102,7 +144,7 @@ interface PortfolioViewProps {
     entries: Array<{
       variantId: string;
       edition: CardEdition;
-      condition: CardCondition;
+      condition?: CardCondition;
       quantity: number;
       buyPriceIdr: number;
       folderId?: string;
@@ -134,6 +176,7 @@ interface PortfolioViewProps {
   onOpenDeckImport: () => void;
   onSeedStarterCards: () => void;
   onDownloadBackup: () => void;
+  onRunUndoableBatch?: (label: string, fn: () => void) => void;
 }
 
 const DECK_SECTIONS: Array<{
@@ -225,9 +268,13 @@ export function PortfolioView({
   theme,
   onSelectCard,
   onCreateFolder,
+  onUpdateFolder,
   onRenameFolder,
   onToggleFolderPile,
   onDeleteFolder,
+  onReorderFolders,
+  onReorderPortfolioItems,
+  onImportFolderCards,
   onUpdateItem,
   onRemoveItem,
   onMoveItemToFolder,
@@ -244,19 +291,27 @@ export function PortfolioView({
   onOpenDeckImport,
   onSeedStarterCards,
   onDownloadBackup,
+  onRunUndoableBatch,
 }: PortfolioViewProps) {
-  const [selectedFolderId, setSelectedFolderId] = useState<string>(DEFAULT_FOLDER_ID);
+  const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [editionFilter, setEditionFilter] = useState<'all' | 'JP' | 'EN'>('all');
+  const [cardTypeFilter, setCardTypeFilter] = useState<'all' | CardCategory>('all');
+  const [holomemBloomFilter, setHolomemBloomFilter] = useState<HolomemBloomFilter>('all');
+  const [supportSubtypeFilter, setSupportSubtypeFilter] = useState<SupportSubtypeFilter>('all');
+  const [noAltArtOnly, setNoAltArtOnly] = useState(false);
+  const [includeNestedCards, setIncludeNestedCards] = useState(true);
   const [showWishlisted, setShowWishlisted] = useState(true);
+  const [allFoldersSortMode, setAllFoldersSortMode] = useState<PortfolioCardSortMode>('number-rarity');
 
   // View modes & Binder pagination
   const [viewMode, setViewMode] = useState<PortfolioViewMode>(() => readSavedViewMode());
   const [binderPage, setBinderPage] = useState<number>(0);
 
-  // Collapsible UI state (Folders sidebar desktop/mobile, Summary KPIs, Deck sections, Charts)
+  // Collapsible UI state (Folders sidebar desktop/mobile, Summary KPIs, Deck sections, Charts, Folder tree)
   const [sidebarCollapsedDesktop, setSidebarCollapsedDesktop] = useState(false);
   const [mobileFoldersOpen, setMobileFoldersOpen] = useState(false);
+  const [collapsedFolderIds, setCollapsedFolderIds] = useState<Set<string>>(new Set());
   const [summaryCollapsed, setSummaryCollapsed] = useState(false);
   const [chartsCollapsed, setChartsCollapsed] = useState(false);
   const [collapsedDeckSections, setCollapsedDeckSections] = useState<
@@ -274,12 +329,23 @@ export function PortfolioView({
   const [selectedItemIds, setSelectedItemIds] = useState<Set<string>>(new Set());
   const [bulkTargetFolderId, setBulkTargetFolderId] = useState<string>(SOLD_FOLDER_ID);
 
-  // Folder creation & rename UI state
+  // Folder creation, nesting, drag-reorder & rename UI state
   const [creatingFolder, setCreatingFolder] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
   const [newFolderIsPile, setNewFolderIsPile] = useState(true);
+  const [newFolderParentId, setNewFolderParentId] = useState<string | null>(null);
   const [renamingFolderId, setRenamingFolderId] = useState<string | null>(null);
   const [renameText, setRenameText] = useState('');
+  const [draggingFolderId, setDraggingFolderId] = useState<string | null>(null);
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null>(null);
+  const [draggingCardId, setDraggingCardId] = useState<string | null>(null);
+  const [dragOverCardId, setDragOverCardId] = useState<string | null>(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importFeedback, setImportFeedback] = useState<string | null>(null);
+  const [stapleImportSourceId, setStapleImportSourceId] = useState<string | null>(null);
+  const [deckInspectorOpen, setDeckInspectorOpen] = useState(false);
+  const [confirmGapMoveOpen, setConfirmGapMoveOpen] = useState(false);
+  const [excludedGapWishIds, setExcludedGapWishIds] = useState<Set<string>>(new Set());
 
   // Drawers inside folder: (1) Include existing wishlist, (2) Quick Multi-Card Deck Wishlister
   const [wishlistPickerOpen, setWishlistPickerOpen] = useState(false);
@@ -316,7 +382,90 @@ export function PortfolioView({
   const effectiveFolderId =
     selectedFolderId === 'all' ? 'all' : activeFolder?.id || DEFAULT_FOLDER_ID;
   const isSoldFolder = effectiveFolderId === SOLD_FOLDER_ID;
+  const isStaplesFolder = effectiveFolderId === STAPLES_FOLDER_ID;
   const isPileMode = activeFolder ? Boolean(activeFolder.isPile) : true;
+  const activeCardSortMode: PortfolioCardSortMode = activeFolder
+    ? activeFolder.cardSortMode || 'number-rarity'
+    : allFoldersSortMode;
+
+  const folderTreeNodes = useMemo(() => buildFolderTree(folders), [folders]);
+  const visibleTreeRows = useMemo(
+    () => flattenFolderTree(folderTreeNodes, collapsedFolderIds),
+    [folderTreeNodes, collapsedFolderIds]
+  );
+  const allTreeRows = useMemo(() => flattenFolderTree(folderTreeNodes), [folderTreeNodes]);
+  const activeBreadcrumbs = useMemo(
+    () => getFolderBreadcrumbs(folders, effectiveFolderId),
+    [folders, effectiveFolderId]
+  );
+  const activeChildFolders = useMemo(
+    () =>
+      allTreeRows
+        .filter((r) => (r.folder.parentId || null) === (activeFolder?.id || '__none__'))
+        .map((r) => r.folder),
+    [allTreeRows, activeFolder]
+  );
+
+  const activeDescendantIds = useMemo(
+    () =>
+      activeFolder ? getDescendantFolderIds(folders, activeFolder.id) : new Set<string>(),
+    [folders, activeFolder]
+  );
+  const showingRolledUpSubfolders = Boolean(
+    activeFolder && includeNestedCards && activeDescendantIds.size > 0
+  );
+  const scopedFolderIds = useMemo(() => {
+    if (!activeFolder) return new Set<string>();
+    if (showingRolledUpSubfolders) {
+      return getAllFolderAndDescendantIds(folders, activeFolder.id);
+    }
+    return new Set<string>([activeFolder.id]);
+  }, [activeFolder, folders, showingRolledUpSubfolders]);
+
+  const canManualReorderCards = Boolean(activeFolder && !showingRolledUpSubfolders);
+
+  const excludedValuationFolderIds = useMemo(() => {
+    const set = new Set<string>([SOLD_FOLDER_ID, STAPLES_FOLDER_ID]);
+    for (const f of folders) {
+      if (f.excludeFromValuation) set.add(f.id);
+    }
+    return set;
+  }, [folders]);
+
+  const toggleFolderCollapsed = (folderId: string) => {
+    setCollapsedFolderIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
+
+  const handleCardSortChange = (nextMode: PortfolioCardSortMode) => {
+    if (activeFolder) {
+      onUpdateFolder(activeFolder.id, { cardSortMode: nextMode });
+    } else {
+      setAllFoldersSortMode(nextMode);
+    }
+  };
+
+  const hasActivePortfolioFilters = Boolean(
+    search.trim() ||
+      editionFilter !== 'all' ||
+      cardTypeFilter !== 'all' ||
+      holomemBloomFilter !== 'all' ||
+      supportSubtypeFilter !== 'all' ||
+      noAltArtOnly
+  );
+
+  const resetPortfolioFilters = () => {
+    setSearch('');
+    setEditionFilter('all');
+    setCardTypeFilter('all');
+    setHolomemBloomFilter('all');
+    setSupportSubtypeFilter('all');
+    setNoAltArtOnly(false);
+  };
 
   // Keep bulk target folder valid & different from active folder when possible
   useEffect(() => {
@@ -334,11 +483,22 @@ export function PortfolioView({
   useEffect(() => {
     setBinderPage(0);
     setSelectedItemIds(new Set());
-  }, [effectiveFolderId, search, editionFilter, viewMode]);
+    setImportFeedback(null);
+  }, [
+    effectiveFolderId,
+    search,
+    editionFilter,
+    cardTypeFilter,
+    holomemBloomFilter,
+    supportSubtypeFilter,
+    noAltArtOnly,
+    includeNestedCards,
+    viewMode,
+  ]);
 
   const folderNameMap = useMemo(() => {
     const map = new Map<string, string>();
-    for (const f of folders) map.set(f.id, f.name);
+    for (const f of folders) map.set(f.id, formatFolderPath(folders, f.id));
     return map;
   }, [folders]);
 
@@ -387,22 +547,58 @@ export function PortfolioView({
     return map;
   }, [folders, portfolio, wishlist, variantMap, rates]);
 
-  const folderCopyCounts = useMemo(() => {
-    const map = new Map<string, number>();
-    for (const [id, st] of folderStats.entries()) {
-      map.set(id, st.ownedCopies);
+  const folderRollupStats = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        totalOwnedCopies: number;
+        nestedOwnedCopies: number;
+        totalOwnedValueIdr: number;
+        totalWishlistCopies: number;
+      }
+    >();
+    for (const f of folders) {
+      const scopeIds = getAllFolderAndDescendantIds(folders, f.id);
+      const directStat = folderStats.get(f.id);
+      let totalOwnedCopies = 0;
+      let totalOwnedValueIdr = 0;
+      let totalWishlistCopies = 0;
+      for (const id of scopeIds) {
+        const st = folderStats.get(id);
+        if (!st) continue;
+        totalOwnedCopies += st.ownedCopies;
+        totalOwnedValueIdr += st.ownedValueIdr;
+        totalWishlistCopies += st.wishlistCopies;
+      }
+      map.set(f.id, {
+        totalOwnedCopies,
+        nestedOwnedCopies: Math.max(0, totalOwnedCopies - (directStat?.ownedCopies ?? 0)),
+        totalOwnedValueIdr,
+        totalWishlistCopies,
+      });
     }
     return map;
-  }, [folderStats]);
+  }, [folders, folderStats]);
 
-  // Enrich owned rows for current scope (All Active Folders excludes Sold so active totals stay accurate)
+  const folderCopyCounts = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const [id, st] of folderRollupStats.entries()) {
+      map.set(id, st.totalOwnedCopies);
+    }
+    return map;
+  }, [folderRollupStats]);
+
+  const validFolderIdsSet = useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
+
+  // Enrich owned rows for current scope (All Active Folders excludes Sold & Support Staples so totals stay accurate)
   const ownedRows: EnrichedOwnedRow[] = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return portfolio
+    const list = portfolio
       .filter((item) => {
+        const fid = validFolderIdsSet.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
         if (effectiveFolderId === 'all') {
-          if (item.folderId === SOLD_FOLDER_ID) return false;
-        } else if (item.folderId !== effectiveFolderId) {
+          if (fid === SOLD_FOLDER_ID || fid === STAPLES_FOLDER_ID) return false;
+        } else if (!scopedFolderIds.has(fid)) {
           return false;
         }
         if (editionFilter !== 'all' && item.edition !== editionFilter) return false;
@@ -411,6 +607,20 @@ export function PortfolioView({
       .map((item) => {
         const variant = variantMap.get(item.variantId);
         if (!variant) return null;
+        if (cardTypeFilter !== 'all' && variant.cardType !== cardTypeFilter) return null;
+        if (
+          cardTypeFilter === 'holomem' &&
+          !matchesHolomemBloomFilter(variant, holomemBloomFilter)
+        ) {
+          return null;
+        }
+        if (
+          cardTypeFilter === 'support' &&
+          !matchesSupportSubtypeFilter(variant, supportSubtypeFilter)
+        ) {
+          return null;
+        }
+        if (noAltArtOnly && variant.artIndex !== 0) return null;
         if (q) {
           const hay =
             `${variant.nameEn} ${variant.nameJp} ${variant.cardNumber} ${variant.rarity}`.toLowerCase();
@@ -436,22 +646,83 @@ export function PortfolioView({
         };
       })
       .filter((x): x is EnrichedOwnedRow => x !== null);
-  }, [portfolio, effectiveFolderId, editionFilter, search, variantMap, rates, folderNameMap]);
 
-  // Enrich wishlisted rows belonging to current folder (or all active folders)
+    list.sort((a, b) => {
+      switch (activeCardSortMode) {
+        case 'manual': {
+          const orderA = a.item.sortOrder ?? Number.MAX_SAFE_INTEGER;
+          const orderB = b.item.sortOrder ?? Number.MAX_SAFE_INTEGER;
+          if (orderA !== orderB) return orderA - orderB;
+          return compareCardsByNumberThenRarity(a.variant, b.variant);
+        }
+        case 'value-desc':
+          return (
+            b.totalMarketIdr - a.totalMarketIdr ||
+            compareCardsByNumberThenRarity(a.variant, b.variant)
+          );
+        case 'value-asc':
+          return (
+            a.totalMarketIdr - b.totalMarketIdr ||
+            compareCardsByNumberThenRarity(a.variant, b.variant)
+          );
+        case 'name-asc':
+          return (
+            a.variant.nameEn.localeCompare(b.variant.nameEn) ||
+            compareCardsByNumberThenRarity(a.variant, b.variant)
+          );
+        case 'number-rarity':
+        default:
+          return compareCardsByNumberThenRarity(a.variant, b.variant);
+      }
+    });
+
+    return list;
+  }, [
+    portfolio,
+    validFolderIdsSet,
+    effectiveFolderId,
+    scopedFolderIds,
+    editionFilter,
+    cardTypeFilter,
+    holomemBloomFilter,
+    supportSubtypeFilter,
+    noAltArtOnly,
+    search,
+    variantMap,
+    rates,
+    folderNameMap,
+    activeCardSortMode,
+  ]);
+
+  // Enrich wishlisted rows belonging to current folder (or all active folders / nested subfolders)
   const folderWishlistRows: EnrichedWishlistRow[] = useMemo(() => {
     const q = search.trim().toLowerCase();
-    const validFolderIds = new Set(folders.map((f) => f.id));
-    return wishlist
+    const list = wishlist
       .filter((w) => {
-        if (effectiveFolderId === 'all') return w.folderId !== SOLD_FOLDER_ID;
-        const fid = validFolderIds.has(w.folderId) ? w.folderId : DEFAULT_FOLDER_ID;
-        return fid === effectiveFolderId;
+        const fid = validFolderIdsSet.has(w.folderId) ? w.folderId : DEFAULT_FOLDER_ID;
+        if (effectiveFolderId === 'all') {
+          return fid !== SOLD_FOLDER_ID && fid !== STAPLES_FOLDER_ID;
+        }
+        return scopedFolderIds.has(fid);
       })
       .filter((w) => editionFilter === 'all' || w.edition === editionFilter)
       .map((w) => {
         const variant = variantMap.get(w.variantId);
         if (!variant) return null;
+        if (cardTypeFilter !== 'all' && variant.cardType !== cardTypeFilter) return null;
+        if (
+          cardTypeFilter === 'holomem' &&
+          !matchesHolomemBloomFilter(variant, holomemBloomFilter)
+        ) {
+          return null;
+        }
+        if (
+          cardTypeFilter === 'support' &&
+          !matchesSupportSubtypeFilter(variant, supportSubtypeFilter)
+        ) {
+          return null;
+        }
+        if (noAltArtOnly && variant.artIndex !== 0) return null;
         if (q) {
           const hay =
             `${variant.nameEn} ${variant.nameJp} ${variant.cardNumber} ${variant.rarity}`.toLowerCase();
@@ -465,19 +736,231 @@ export function PortfolioView({
         return { item: w, variant, prices, unitMarketIdr, qty, totalMarketIdr, folderName };
       })
       .filter((x): x is EnrichedWishlistRow => x !== null);
-  }, [wishlist, folders, effectiveFolderId, editionFilter, search, variantMap, rates, folderNameMap]);
+
+    list.sort((a, b) => compareCardsByNumberThenRarity(a.variant, b.variant));
+    return list;
+  }, [
+    wishlist,
+    validFolderIdsSet,
+    effectiveFolderId,
+    scopedFolderIds,
+    editionFilter,
+    cardTypeFilter,
+    holomemBloomFilter,
+    supportSubtypeFilter,
+    noAltArtOnly,
+    search,
+    variantMap,
+    rates,
+    folderNameMap,
+  ]);
 
   const visibleWishlistRows = showWishlisted ? folderWishlistRows : [];
 
-  // Totals & Deck Readiness counts (Oshi / Holomem / Support / Cheer)
+  // Index copies already owned in OTHER active folders (excludes Sold, Support Staples, and current folder scope)
+  const ownedElsewhereIndex = useMemo(() => {
+    type OwnedMatch = {
+      item: PortfolioItem;
+      folderId: string;
+      folderName: string;
+      qty: number;
+      rarity: string;
+      edition: CardEdition;
+    };
+    const exactByVariantEdition = new Map<string, OwnedMatch[]>();
+    const anyByVariant = new Map<string, OwnedMatch[]>();
+    const byCardNumber = new Map<string, OwnedMatch[]>();
+
+    for (const item of portfolio) {
+      const fid = validFolderIdsSet.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
+      if (fid === SOLD_FOLDER_ID || fid === STAPLES_FOLDER_ID) continue;
+      if (effectiveFolderId !== 'all' && scopedFolderIds.has(fid)) continue;
+      const qty = Math.max(0, Math.round(item.quantity || 0));
+      if (qty <= 0) continue;
+      const variant = variantMap.get(item.variantId);
+      if (!variant) continue;
+
+      const match: OwnedMatch = {
+        item,
+        folderId: fid,
+        folderName: folderNameMap.get(fid) || 'Unfoldered',
+        qty,
+        rarity: variant.rarity,
+        edition: item.edition,
+      };
+
+      const exactKey = `${item.variantId}::${item.edition}`;
+      const exactList = exactByVariantEdition.get(exactKey) || [];
+      exactList.push(match);
+      exactByVariantEdition.set(exactKey, exactList);
+
+      const varList = anyByVariant.get(item.variantId) || [];
+      varList.push(match);
+      anyByVariant.set(item.variantId, varList);
+
+      const code = variant.cardNumber.trim().toUpperCase();
+      const numList = byCardNumber.get(code) || [];
+      numList.push(match);
+      byCardNumber.set(code, numList);
+    }
+
+    return { exactByVariantEdition, anyByVariant, byCardNumber };
+  }, [portfolio, validFolderIdsSet, effectiveFolderId, scopedFolderIds, variantMap, folderNameMap]);
+
+  const getWishlistGapMatch = (w: EnrichedWishlistRow) => {
+    if (effectiveFolderId === 'all' || isSoldFolder || isStaplesFolder) return null;
+    const exactKey = `${w.item.variantId}::${w.item.edition}`;
+    const exactMatches = ownedElsewhereIndex.exactByVariantEdition.get(exactKey) || [];
+    if (exactMatches.length > 0) {
+      const totalAvailable = exactMatches.reduce((s, m) => s + m.qty, 0);
+      return { kind: 'exact' as const, primary: exactMatches[0], matches: exactMatches, totalAvailable };
+    }
+    const sameVariantDiffEd = ownedElsewhereIndex.anyByVariant.get(w.item.variantId) || [];
+    if (sameVariantDiffEd.length > 0) {
+      const totalAvailable = sameVariantDiffEd.reduce((s, m) => s + m.qty, 0);
+      return {
+        kind: 'edition' as const,
+        primary: sameVariantDiffEd[0],
+        matches: sameVariantDiffEd,
+        totalAvailable,
+      };
+    }
+    const code = w.variant.cardNumber.trim().toUpperCase();
+    const altCardMatches = (ownedElsewhereIndex.byCardNumber.get(code) || []).filter(
+      (m) => m.item.variantId !== w.item.variantId
+    );
+    if (altCardMatches.length > 0) {
+      const totalAvailable = altCardMatches.reduce((s, m) => s + m.qty, 0);
+      return {
+        kind: 'rarity' as const,
+        primary: altCardMatches[0],
+        matches: altCardMatches,
+        totalAvailable,
+      };
+    }
+    return null;
+  };
+
+  const executeFulfillWishlistTransfer = (
+    w: EnrichedWishlistRow,
+    sourceItem: PortfolioItem,
+    availableQty: number
+  ) => {
+    const moveQty = Math.min(w.qty, availableQty);
+    if (moveQty <= 0) return;
+    onMoveItemToFolder(sourceItem.id, w.item.folderId, moveQty);
+    if (w.qty <= moveQty) {
+      onRemoveWishlistItem(w.item.id);
+    } else {
+      onUpdateWishlistItem(w.item.id, { quantity: w.qty - moveQty });
+    }
+  };
+
+  const handleFulfillWishlistFromOwned = (
+    w: EnrichedWishlistRow,
+    sourceItem: PortfolioItem,
+    availableQty: number
+  ) => {
+    const moveQty = Math.min(w.qty, availableQty);
+    if (moveQty <= 0) return;
+    if (onRunUndoableBatch) {
+      onRunUndoableBatch(
+        `Moved ${moveQty}× ${w.variant.nameEn} to ${w.folderName}`,
+        () => executeFulfillWishlistTransfer(w, sourceItem, availableQty)
+      );
+    } else {
+      executeFulfillWishlistTransfer(w, sourceItem, availableQty);
+    }
+  };
+
+  const gapFulfillableRows = useMemo(() => {
+    if (effectiveFolderId === 'all' || isSoldFolder || isStaplesFolder) return [];
+    const results: Array<{
+      wish: EnrichedWishlistRow;
+      sourceItem: PortfolioItem;
+      folderName: string;
+      moveQty: number;
+    }> = [];
+    const remainingBySourceId = new Map<string, number>();
+    for (const w of folderWishlistRows) {
+      const exactKey = `${w.item.variantId}::${w.item.edition}`;
+      const exactMatches = ownedElsewhereIndex.exactByVariantEdition.get(exactKey) || [];
+      if (exactMatches.length === 0) continue;
+      for (const m of exactMatches) {
+        const avail = remainingBySourceId.get(m.item.id) ?? m.item.quantity;
+        if (avail <= 0) continue;
+        const moveQty = Math.min(w.qty, avail);
+        results.push({
+          wish: w,
+          sourceItem: m.item,
+          folderName: m.folderName,
+          moveQty,
+        });
+        remainingBySourceId.set(m.item.id, avail - moveQty);
+        break;
+      }
+    }
+    return results;
+  }, [effectiveFolderId, isSoldFolder, isStaplesFolder, folderWishlistRows, ownedElsewhereIndex]);
+
+  const handleConfirmBulkMoveAvailable = () => {
+    const selectedEntries = gapFulfillableRows.filter(
+      (entry) => !excludedGapWishIds.has(entry.wish.item.id)
+    );
+    if (selectedEntries.length === 0) {
+      setConfirmGapMoveOpen(false);
+      return;
+    }
+    const totalMoved = selectedEntries.reduce((s, r) => s + r.moveQty, 0);
+    const destLabel = activeFolder?.name || 'deck folder';
+    const runMoves = () => {
+      for (const entry of selectedEntries) {
+        executeFulfillWishlistTransfer(entry.wish, entry.sourceItem, entry.moveQty);
+      }
+    };
+    if (onRunUndoableBatch) {
+      onRunUndoableBatch(
+        `Moved ${totalMoved} available card${totalMoved === 1 ? '' : 's'} into ${destLabel}`,
+        runMoves
+      );
+    } else {
+      runMoves();
+    }
+    setConfirmGapMoveOpen(false);
+    setExcludedGapWishIds(new Set());
+  };
+
+  const deckAuditEntries = useMemo(
+    () => [
+      ...ownedRows.map((r) => ({
+        variant: r.variant,
+        quantity: r.item.quantity,
+        edition: r.item.edition,
+        isWishlisted: false,
+      })),
+      ...folderWishlistRows.map((w) => ({
+        variant: w.variant,
+        quantity: w.qty,
+        edition: w.item.edition,
+        isWishlisted: true,
+      })),
+    ],
+    [ownedRows, folderWishlistRows]
+  );
+
+  // Totals & Deck Readiness counts (Support Staples never counts toward portfolio totals or counts)
+  // In All Active Folders, also skips valuation for custom folders marked excludeFromValuation.
   const totals = useMemo(() => {
     let marketIdr = 0;
     let costIdr = 0;
     let copies = 0;
+    let templateCopies = 0;
+    let templateReferenceIdr = 0;
     let jpValueIdr = 0;
     let enValueIdr = 0;
     let totalJpy = 0;
     let totalUsd = 0;
+    let excludedCopies = 0;
 
     const ownedByCategory: Record<CardCategory, number> = {
       oshi: 0,
@@ -493,10 +976,22 @@ export function PortfolioView({
     };
 
     for (const row of ownedRows) {
-      marketIdr += row.totalMarketIdr;
-      costIdr += row.totalCostIdr;
+      if (isStaplesFolder || row.item.folderId === STAPLES_FOLDER_ID) {
+        templateCopies += row.item.quantity;
+        templateReferenceIdr += row.totalMarketIdr;
+        ownedByCategory[row.variant.cardType] += row.item.quantity;
+        continue;
+      }
       copies += row.item.quantity;
       ownedByCategory[row.variant.cardType] += row.item.quantity;
+      const isExcludedInAllView =
+        effectiveFolderId === 'all' && excludedValuationFolderIds.has(row.item.folderId);
+      if (isExcludedInAllView) {
+        excludedCopies += row.item.quantity;
+        continue;
+      }
+      marketIdr += row.totalMarketIdr;
+      costIdr += row.totalCostIdr;
       if (row.item.edition === 'JP') jpValueIdr += row.totalMarketIdr;
       else enValueIdr += row.totalMarketIdr;
       if (row.prices.jpJpy !== null) totalJpy += row.prices.jpJpy * row.item.quantity;
@@ -520,6 +1015,9 @@ export function PortfolioView({
       pnlIdr,
       pnlPct,
       copies,
+      templateCopies,
+      templateReferenceIdr,
+      excludedCopies,
       unique: ownedRows.length,
       jpValueIdr,
       enValueIdr,
@@ -531,21 +1029,29 @@ export function PortfolioView({
       ownedByCategory,
       wishByCategory,
     };
-  }, [ownedRows, folderWishlistRows]);
+  }, [
+    ownedRows,
+    folderWishlistRows,
+    effectiveFolderId,
+    excludedValuationFolderIds,
+    isStaplesFolder,
+  ]);
 
-  // Active folders summary (excludes Sold folder)
+  // Active folders summary (excludes Sold & Support Staples completely; skips valuation for excludeFromValuation folders)
   const allActiveSummary = useMemo(() => {
     let copies = 0;
     let valueIdr = 0;
     for (const [fid, stat] of folderStats.entries()) {
-      if (fid === SOLD_FOLDER_ID) continue;
+      if (fid === SOLD_FOLDER_ID || fid === STAPLES_FOLDER_ID) continue;
       copies += stat.ownedCopies;
-      valueIdr += stat.ownedValueIdr;
+      if (!excludedValuationFolderIds.has(fid)) {
+        valueIdr += stat.ownedValueIdr;
+      }
     }
     return { copies, valueIdr };
-  }, [folderStats]);
+  }, [folderStats, excludedValuationFolderIds]);
 
-  // Ordered entries for Binder 3x3 view (Deck Mode orders by Oshi -> Holomem -> Support -> Cheer)
+  // Ordered entries for Binder 3x3 view (Deck Mode groups by Oshi -> Holomem -> Support -> Cheer, preserving active sort order inside sections)
   const binderEntries = useMemo(() => {
     const categoryOrder: Record<CardCategory, number> = {
       oshi: 0,
@@ -556,16 +1062,12 @@ export function PortfolioView({
     const sortedOwned = isPileMode
       ? ownedRows
       : [...ownedRows].sort(
-          (a, b) =>
-            categoryOrder[a.variant.cardType] - categoryOrder[b.variant.cardType] ||
-            b.totalMarketIdr - a.totalMarketIdr
+          (a, b) => categoryOrder[a.variant.cardType] - categoryOrder[b.variant.cardType]
         );
     const sortedWish = isPileMode
       ? visibleWishlistRows
       : [...visibleWishlistRows].sort(
-          (a, b) =>
-            categoryOrder[a.variant.cardType] - categoryOrder[b.variant.cardType] ||
-            b.totalMarketIdr - a.totalMarketIdr
+          (a, b) => categoryOrder[a.variant.cardType] - categoryOrder[b.variant.cardType]
         );
     return [
       ...sortedOwned.map((row) => ({ kind: 'owned' as const, row })),
@@ -580,7 +1082,7 @@ export function PortfolioView({
     (safeBinderPage + 1) * BINDER_PAGE_SIZE
   );
 
-  // Quick Multi-Card Deck Search Results
+  // Quick Multi-Card Deck Search Results (default sorted by Card # -> Rarity)
   const quickSearchResults = useMemo(() => {
     const q = quickAddQuery.trim().toLowerCase();
     if (!q && quickAddCategory === 'all') return [];
@@ -592,6 +1094,7 @@ export function PortfolioView({
           `${v.nameEn} ${v.nameJp} ${v.cardNumber} ${v.rarity} ${v.setCode} ${v.colors.join(' ')}`.toLowerCase();
         return hay.includes(q);
       })
+      .sort(compareCardsByNumberThenRarity)
       .slice(0, 14);
   }, [variants, quickAddQuery, quickAddCategory]);
 
@@ -657,7 +1160,6 @@ export function PortfolioView({
         return {
           variantId: q.variantId,
           edition: quickAddEdition,
-          condition: 'Raw NM',
           quantity: q.quantity,
           buyPriceIdr: p?.primaryIdr ?? 0,
           folderId: activeFolder.id,
@@ -757,10 +1259,18 @@ export function PortfolioView({
   const handleCreateFolderSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!newFolderName.trim()) return;
-    const id = onCreateFolder(newFolderName.trim(), newFolderIsPile);
+    const id = onCreateFolder(newFolderName.trim(), newFolderIsPile, newFolderParentId);
+    if (newFolderParentId) {
+      setCollapsedFolderIds((prev) => {
+        const next = new Set(prev);
+        next.delete(newFolderParentId);
+        return next;
+      });
+    }
     setSelectedFolderId(id);
     setNewFolderName('');
     setNewFolderIsPile(true);
+    setNewFolderParentId(null);
     setCreatingFolder(false);
   };
 
@@ -775,8 +1285,111 @@ export function PortfolioView({
 
   const handleDeleteActiveFolder = () => {
     if (!activeFolder || activeFolder.isDefault) return;
+    const fallbackParent = activeFolder.parentId || 'all';
     onDeleteFolder(activeFolder.id);
-    setSelectedFolderId(DEFAULT_FOLDER_ID);
+    setSelectedFolderId(fallbackParent);
+  };
+
+  const nudgeFolderOrder = (folder: PortfolioFolder, delta: -1 | 1) => {
+    if (isDefaultFolderId(folder.id)) return;
+    const siblings = allTreeRows
+      .filter(
+        (r) =>
+          (r.folder.parentId || null) === (folder.parentId || null) &&
+          !isDefaultFolderId(r.folder.id)
+      )
+      .map((r) => r.folder.id);
+    const idx = siblings.indexOf(folder.id);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= siblings.length) return;
+    const nextOrder = [...siblings];
+    const [moved] = nextOrder.splice(idx, 1);
+    nextOrder.splice(targetIdx, 0, moved);
+    onReorderFolders(nextOrder);
+  };
+
+  const handleFolderDrop = (targetFolder: PortfolioFolder) => {
+    const sourceId = draggingFolderId;
+    setDraggingFolderId(null);
+    setDragOverFolderId(null);
+    if (!sourceId || sourceId === targetFolder.id) return;
+    const srcFolder = folders.find((f) => f.id === sourceId);
+    if (!srcFolder || isDefaultFolderId(srcFolder.id) || isDefaultFolderId(targetFolder.id)) {
+      return;
+    }
+    // Same parent -> reorder sibling order
+    if ((srcFolder.parentId || null) === (targetFolder.parentId || null)) {
+      const siblings = allTreeRows
+        .filter(
+          (r) =>
+            (r.folder.parentId || null) === (srcFolder.parentId || null) &&
+            !isDefaultFolderId(r.folder.id)
+        )
+        .map((r) => r.folder.id);
+      const fromIdx = siblings.indexOf(sourceId);
+      const toIdx = siblings.indexOf(targetFolder.id);
+      if (fromIdx >= 0 && toIdx >= 0) {
+        const nextOrder = [...siblings];
+        const [moved] = nextOrder.splice(fromIdx, 1);
+        nextOrder.splice(toIdx, 0, moved);
+        onReorderFolders(nextOrder);
+      }
+      return;
+    }
+    // Different parent -> nest under targetFolder (cycle-safe)
+    const descendants = getDescendantFolderIds(folders, srcFolder.id);
+    if (!descendants.has(targetFolder.id)) {
+      onUpdateFolder(srcFolder.id, { parentId: targetFolder.id });
+    }
+  };
+
+  const nudgeCardOrder = (itemId: string, delta: -1 | 1) => {
+    if (!activeFolder || !canManualReorderCards) return;
+    const ids = ownedRows.map((r) => r.item.id);
+    const idx = ids.indexOf(itemId);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= ids.length) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(idx, 1);
+    nextIds.splice(targetIdx, 0, moved);
+    onReorderPortfolioItems(nextIds, activeFolder.id);
+  };
+
+  const handleCardDrop = (targetItemId: string) => {
+    const sourceId = draggingCardId;
+    setDraggingCardId(null);
+    setDragOverCardId(null);
+    if (!activeFolder || !canManualReorderCards || !sourceId || sourceId === targetItemId) return;
+    const ids = ownedRows.map((r) => r.item.id);
+    const fromIdx = ids.indexOf(sourceId);
+    const toIdx = ids.indexOf(targetItemId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    const nextIds = [...ids];
+    const [moved] = nextIds.splice(fromIdx, 1);
+    nextIds.splice(toIdx, 0, moved);
+    onReorderPortfolioItems(nextIds, activeFolder.id);
+  };
+
+  const handleConfirmFolderImport = async (
+    sourceFolderId: string,
+    targetFolderId: string,
+    customEntries: StapleImportEntry[]
+  ): Promise<number> => {
+    if (importBusy) return 0;
+    setImportBusy(true);
+    setImportFeedback(null);
+    try {
+      const count = await onImportFolderCards(sourceFolderId, targetFolderId, customEntries);
+      const srcName = folderNameMap.get(sourceFolderId) || 'Folder';
+      setImportFeedback(
+        count > 0
+          ? `Imported ${count} card cop${count === 1 ? 'y' : 'ies'} from ${srcName}`
+          : `No new copies imported from ${srcName}`
+      );
+      return count;
+    } finally {
+      setImportBusy(false);
+    }
   };
 
   const allDeckSectionsCollapsed = DECK_SECTIONS.every(
@@ -795,31 +1408,55 @@ export function PortfolioView({
 
   const copyFolderList = async () => {
     const lines: string[] = [];
-    if (!isPileMode) {
-      for (const sec of DECK_SECTIONS) {
-        const secOwned = ownedRows.filter((r) => r.variant.cardType === sec.key);
-        const secWish = visibleWishlistRows.filter((w) => w.variant.cardType === sec.key);
-        if (secOwned.length === 0 && secWish.length === 0) continue;
-        lines.push(`# ${sec.label}`);
-        for (const r of secOwned) {
+
+    const appendGroupLines = (oRows: EnrichedOwnedRow[], wRows: EnrichedWishlistRow[]) => {
+      if (!isPileMode) {
+        for (const sec of DECK_SECTIONS) {
+          const secOwned = oRows.filter((r) => r.variant.cardType === sec.key);
+          const secWish = wRows.filter((w) => w.variant.cardType === sec.key);
+          if (secOwned.length === 0 && secWish.length === 0) continue;
+          lines.push(`# ${sec.label}`);
+          for (const r of secOwned) {
+            lines.push(`${r.item.quantity} ${r.variant.cardNumber} ${r.variant.rarity}`);
+          }
+          for (const w of secWish) {
+            lines.push(`${w.qty} ${w.variant.cardNumber} ${w.variant.rarity} # wishlisted`);
+          }
+          lines.push('');
+        }
+      } else {
+        for (const r of oRows) {
           lines.push(`${r.item.quantity} ${r.variant.cardNumber} ${r.variant.rarity}`);
         }
-        for (const w of secWish) {
-          lines.push(`${w.qty} ${w.variant.cardNumber} ${w.variant.rarity} # wishlisted`);
+        if (wRows.length > 0) {
+          lines.push('', '# Wishlisted in pile:');
+          for (const w of wRows) {
+            lines.push(`${w.qty} ${w.variant.cardNumber} ${w.variant.rarity} (${w.variant.nameEn})`);
+          }
         }
-        lines.push('');
+      }
+    };
+
+    if (showingRolledUpSubfolders && activeFolder) {
+      lines.push(`# [Folder: ${activeFolder.name}]`);
+      const rootOwned = ownedRows.filter((r) => r.item.folderId === activeFolder.id);
+      const rootWish = visibleWishlistRows.filter((w) => w.item.folderId === activeFolder.id);
+      if (rootOwned.length > 0 || rootWish.length > 0) {
+        appendGroupLines(rootOwned, rootWish);
+      }
+
+      for (const node of allTreeRows) {
+        if (!activeDescendantIds.has(node.folder.id)) continue;
+        const subOwned = ownedRows.filter((r) => r.item.folderId === node.folder.id);
+        const subWish = visibleWishlistRows.filter((w) => w.item.folderId === node.folder.id);
+        if (subOwned.length === 0 && subWish.length === 0) continue;
+        lines.push('', `# [Subfolder: ${node.folder.name}]`);
+        appendGroupLines(subOwned, subWish);
       }
     } else {
-      for (const r of ownedRows) {
-        lines.push(`${r.item.quantity} ${r.variant.cardNumber} ${r.variant.rarity}`);
-      }
-      if (visibleWishlistRows.length > 0) {
-        lines.push('', '# Wishlisted in pile:');
-        for (const w of visibleWishlistRows) {
-          lines.push(`${w.qty} ${w.variant.cardNumber} ${w.variant.rarity} (${w.variant.nameEn})`);
-        }
-      }
+      appendGroupLines(ownedRows, visibleWishlistRows);
     }
+
     try {
       await navigator.clipboard.writeText(lines.join('\n').trim());
       setCopiedList(true);
@@ -848,9 +1485,14 @@ export function PortfolioView({
     ];
     const rows: Array<Array<string | number>> = ownedRows.map((r) => {
       const f = folders.find((fl) => fl.id === r.item.folderId);
+      const folderLabel = folderNameMap.get(r.item.folderId) || f?.name || 'Unfoldered';
       return [
-        r.item.folderId === SOLD_FOLDER_ID ? 'Sold' : 'Owned',
-        `"${(f?.name || 'Unfoldered').replace(/"/g, '""')}"`,
+        r.item.folderId === SOLD_FOLDER_ID
+          ? 'Sold'
+          : r.item.folderId === STAPLES_FOLDER_ID
+          ? 'Staple Template'
+          : 'Owned',
+        `"${folderLabel.replace(/"/g, '""')}"`,
         f?.isPile ? 'Pile' : 'Deck',
         r.variant.cardType,
         r.variant.cardNumber,
@@ -867,10 +1509,12 @@ export function PortfolioView({
     });
     if (showWishlisted) {
       for (const w of folderWishlistRows) {
+        const wf = folders.find((fl) => fl.id === w.item.folderId);
+        const wFolderLabel = folderNameMap.get(w.item.folderId) || wf?.name || 'Linked Folders';
         rows.push([
           'Wishlisted',
-          `"${(activeFolder?.name || 'Linked Folders').replace(/"/g, '""')}"`,
-          activeFolder?.isPile ? 'Pile' : 'Deck',
+          `"${wFolderLabel.replace(/"/g, '""')}"`,
+          wf?.isPile ? 'Pile' : 'Deck',
           w.variant.cardType,
           w.variant.cardNumber,
           `"${w.variant.nameEn.replace(/"/g, '""')}"`,
@@ -926,11 +1570,41 @@ export function PortfolioView({
     >
       {oRows.map((row) => {
         const isChecked = selectedItemIds.has(row.item.id);
+        const isCardDragOver =
+          dragOverCardId === row.item.id && draggingCardId !== row.item.id;
+        const showFolderBadge =
+          effectiveFolderId === 'all' ||
+          (showingRolledUpSubfolders && row.item.folderId !== effectiveFolderId);
         return (
           <div
             key={row.item.id}
+            draggable={canManualReorderCards}
+            onDragStart={(e) => {
+              if (!canManualReorderCards) return;
+              e.dataTransfer.effectAllowed = 'move';
+              setDraggingCardId(row.item.id);
+            }}
+            onDragOver={(e) => {
+              if (!canManualReorderCards || !draggingCardId) return;
+              e.preventDefault();
+              setDragOverCardId(row.item.id);
+            }}
+            onDragLeave={() =>
+              setDragOverCardId((prev) => (prev === row.item.id ? null : prev))
+            }
+            onDrop={(e) => {
+              if (!canManualReorderCards) return;
+              e.preventDefault();
+              handleCardDrop(row.item.id);
+            }}
+            onDragEnd={() => {
+              setDraggingCardId(null);
+              setDragOverCardId(null);
+            }}
             className={`group relative flex flex-col rounded-xl border bg-white dark:bg-slate-900/70 overflow-hidden transition-colors ${
-              isChecked
+              isCardDragOver
+                ? 'border-sky-500 ring-2 ring-sky-400/50'
+                : isChecked
                 ? 'border-sky-500 ring-2 ring-sky-500/30'
                 : 'border-slate-200 dark:border-slate-800 hover:border-sky-500/70'
             }`}
@@ -968,9 +1642,13 @@ export function PortfolioView({
                   ×{row.item.quantity}
                 </span>
               )}
-              <div className="pointer-events-none absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
-                <EditionBadge edition={row.item.edition} size="xs" variant="solid" />
+              <div
+                className={`pointer-events-none absolute right-1.5 ${
+                  compactDensity ? 'top-1.5 flex-col items-end' : 'bottom-1.5 items-center'
+                } flex gap-1`}
+              >
                 <RarityBadge rarity={row.variant.rarity} size="xs" variant="solid" />
+                <EditionBadge edition={row.item.edition} size="xs" variant="solid" />
               </div>
               {compactDensity && (
                 <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/90 via-slate-950/60 to-transparent px-1.5 pb-1.5 pt-5 text-left">
@@ -1031,8 +1709,10 @@ export function PortfolioView({
                     <span className="truncate">{row.variant.cardNumber}</span>
                     <RarityBadge rarity={row.variant.rarity} size="xs" />
                     <EditionBadge edition={row.item.edition} size="xs" />
-                    {effectiveFolderId === 'all' && (
-                      <span className="truncate">· {row.folderName}</span>
+                    {showFolderBadge && (
+                      <span className="truncate text-sky-600 dark:text-sky-400">
+                        · {row.folderName}
+                      </span>
                     )}
                   </div>
                 </div>
@@ -1068,6 +1748,28 @@ export function PortfolioView({
                     </div>
                   </div>
                   <div className="flex items-center gap-1">
+                    {canManualReorderCards && activeCardSortMode === 'manual' && (
+                      <div className="flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          title="Move card earlier"
+                          aria-label={`Move ${row.variant.nameEn} earlier`}
+                          onClick={() => nudgeCardOrder(row.item.id, -1)}
+                          className="flex h-6 w-5 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Move card later"
+                          aria-label={`Move ${row.variant.nameEn} later`}
+                          onClick={() => nudgeCardOrder(row.item.id, 1)}
+                          className="flex h-6 w-5 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </div>
+                    )}
                     <button
                       type="button"
                       onClick={() => setMovingItemId(row.item.id)}
@@ -1097,118 +1799,170 @@ export function PortfolioView({
         );
       })}
 
-      {wRows.map((w) => (
-        <div
-          key={`wish-${w.item.id}`}
-          className="relative flex flex-col rounded-xl border border-dashed border-rose-500/60 bg-rose-500/[0.03] dark:bg-rose-500/[0.06] overflow-hidden"
-        >
-          <button
-            type="button"
-            onClick={() => onSelectCard(w.variant)}
-            className="relative aspect-[5/7] w-full overflow-hidden bg-slate-100 dark:bg-slate-950 cursor-pointer"
+      {wRows.map((w) => {
+        const gapMatch = getWishlistGapMatch(w);
+        return (
+          <div
+            key={`wish-${w.item.id}`}
+            className="relative flex flex-col rounded-xl border border-dashed border-rose-500/60 bg-rose-500/[0.03] dark:bg-rose-500/[0.06] overflow-hidden"
           >
-            <CardImage
-              variant={w.variant}
-              preferredLang={w.item.edition === 'EN' ? 'en' : 'jp'}
-              compact={compactDensity}
-              className="h-full w-full opacity-70 hover:opacity-95 transition-opacity"
-            />
-            <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-rose-600/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
-              <Heart className="h-2.5 w-2.5 fill-current" />
-              ×{w.qty}
-            </span>
-            <div className="pointer-events-none absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
-              <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
-              <RarityBadge rarity={w.variant.rarity} size="xs" variant="solid" />
-            </div>
-          </button>
+            <button
+              type="button"
+              onClick={() => onSelectCard(w.variant)}
+              className="relative aspect-[5/7] w-full overflow-hidden bg-slate-100 dark:bg-slate-950 cursor-pointer"
+            >
+              <CardImage
+                variant={w.variant}
+                preferredLang={w.item.edition === 'EN' ? 'en' : 'jp'}
+                compact={compactDensity}
+                className="h-full w-full opacity-70 hover:opacity-95 transition-opacity"
+              />
+              <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-1 rounded bg-rose-600/90 px-1.5 py-0.5 font-mono text-[10px] font-bold text-white tabular-nums">
+                <Heart className="h-2.5 w-2.5 fill-current" />
+                ×{w.qty}
+              </span>
+              <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1">
+                <RarityBadge rarity={w.variant.rarity} size="xs" variant="solid" />
+                <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
+              </div>
+            </button>
 
-          {!compactDensity ? (
-            <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
-              <div>
-                <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
-                  {w.variant.nameEn}
-                </div>
-                <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
-                  <span className="truncate">{w.variant.cardNumber}</span>
-                  <RarityBadge rarity={w.variant.rarity} size="xs" />
-                  <EditionBadge edition={w.item.edition} size="xs" />
-                  {effectiveFolderId === 'all' && (
-                    <span className="truncate">· {w.folderName}</span>
+            {!compactDensity ? (
+              <div className="p-2.5 space-y-2 flex-1 flex flex-col justify-between">
+                <div>
+                  <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+                    {w.variant.nameEn}
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                    <span className="truncate">{w.variant.cardNumber}</span>
+                    <RarityBadge rarity={w.variant.rarity} size="xs" />
+                    <EditionBadge edition={w.item.edition} size="xs" />
+                    {(effectiveFolderId === 'all' ||
+                      (showingRolledUpSubfolders && w.item.folderId !== effectiveFolderId)) && (
+                      <span className="truncate text-sky-600 dark:text-sky-400">
+                        · {w.folderName}
+                      </span>
+                    )}
+                  </div>
+                  {gapMatch && (
+                    <div
+                      title={`Already owned in ${gapMatch.primary.folderName}`}
+                      className="mt-1.5 flex items-center justify-between gap-1 rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-1 text-[10px] text-sky-700 dark:text-sky-300"
+                    >
+                      <span className="truncate font-medium">
+                        {gapMatch.kind === 'exact'
+                          ? `×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`
+                          : gapMatch.kind === 'edition'
+                          ? `${gapMatch.primary.edition} ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`
+                          : `${gapMatch.primary.rarity} ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`}
+                      </span>
+                      {gapMatch.kind === 'exact' && (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleFulfillWishlistFromOwned(
+                              w,
+                              gapMatch.primary.item,
+                              gapMatch.primary.qty
+                            )
+                          }
+                          className="shrink-0 rounded bg-sky-600 hover:bg-sky-700 px-1.5 py-0.5 font-semibold text-white cursor-pointer"
+                        >
+                          Move ×{Math.min(w.qty, gapMatch.primary.qty)}
+                        </button>
+                      )}
+                    </div>
                   )}
                 </div>
-              </div>
 
-              <div className="space-y-1.5 border-t border-rose-500/20 pt-2">
-                <div className="flex items-center justify-between font-mono text-xs font-bold tabular-nums text-rose-600 dark:text-rose-400">
-                  <span>{formatIdr(w.totalMarketIdr, true)}</span>
+                <div className="space-y-1.5 border-t border-rose-500/20 pt-2">
+                  <div className="flex items-center justify-between font-mono text-xs font-bold tabular-nums text-rose-600 dark:text-rose-400">
+                    <span>{formatIdr(w.totalMarketIdr, true)}</span>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        aria-label="Decrease wanted copies"
+                        onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty - 1 })}
+                        className="flex h-5 w-5 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 cursor-pointer"
+                      >
+                        <Minus className="h-2.5 w-2.5" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="Increase wanted copies"
+                        onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty + 1 })}
+                        className="flex h-5 w-5 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 cursor-pointer"
+                      >
+                        <Plus className="h-2.5 w-2.5" />
+                      </button>
+                    </div>
+                  </div>
                   <div className="flex items-center gap-1">
                     <button
                       type="button"
-                      aria-label="Decrease wanted copies"
-                      onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty - 1 })}
-                      className="flex h-5 w-5 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 cursor-pointer"
+                      onClick={() =>
+                        onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)
+                      }
+                      className="flex-1 rounded bg-emerald-600 hover:bg-emerald-700 py-1 text-[10px] font-semibold text-white cursor-pointer"
                     >
-                      <Minus className="h-2.5 w-2.5" />
+                      {w.qty > 1 ? '+1 Owned' : 'Acquired'}
                     </button>
+                    {w.qty > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, w.qty)
+                        }
+                        className="rounded border border-emerald-600/50 px-1.5 py-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                      >
+                        All
+                      </button>
+                    )}
                     <button
                       type="button"
-                      aria-label="Increase wanted copies"
-                      onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty + 1 })}
-                      className="flex h-5 w-5 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 cursor-pointer"
+                      aria-label="Remove from this folder wishlist"
+                      onClick={() => onRemoveWishlistItem(w.item.id)}
+                      className="rounded border border-rose-500/30 p-1 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
                     >
-                      <Plus className="h-2.5 w-2.5" />
+                      <X className="h-3 w-3" />
                     </button>
                   </div>
                 </div>
-                <div className="flex items-center gap-1">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)
-                    }
-                    className="flex-1 rounded bg-emerald-600 hover:bg-emerald-700 py-1 text-[10px] font-semibold text-white cursor-pointer"
-                  >
-                    {w.qty > 1 ? '+1 Owned' : 'Acquired'}
-                  </button>
-                  {w.qty > 1 && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, w.qty)
-                      }
-                      className="rounded border border-emerald-600/50 px-1.5 py-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
-                    >
-                      All
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    aria-label="Remove from this folder wishlist"
-                    onClick={() => onRemoveWishlistItem(w.item.id)}
-                    className="rounded border border-rose-500/30 p-1 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <X className="h-3 w-3" />
-                  </button>
-                </div>
               </div>
-            </div>
-          ) : (
-            <div className="flex items-center justify-between border-t border-rose-500/20 px-1.5 py-1 text-[10px]">
-              <span className="truncate font-semibold text-rose-600 dark:text-rose-400">
-                {w.variant.rarity}
-              </span>
-              <button
-                type="button"
-                onClick={() => onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)}
-                className="rounded bg-emerald-600 px-1.5 py-0.5 font-semibold text-white cursor-pointer"
-              >
-                +1
-              </button>
-            </div>
-          )}
-        </div>
-      ))}
+            ) : (
+              <div className="flex items-center justify-between border-t border-rose-500/20 px-1.5 py-1 text-[10px]">
+                <span className="truncate font-semibold text-rose-600 dark:text-rose-400">
+                  {w.variant.rarity}
+                </span>
+                {gapMatch?.kind === 'exact' ? (
+                  <button
+                    type="button"
+                    title={`Move from ${gapMatch.primary.folderName}`}
+                    onClick={() =>
+                      handleFulfillWishlistFromOwned(
+                        w,
+                        gapMatch.primary.item,
+                        gapMatch.primary.qty
+                      )
+                    }
+                    className="rounded bg-sky-600 px-1.5 py-0.5 font-semibold text-white cursor-pointer"
+                  >
+                    Move
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)}
+                    className="rounded bg-emerald-600 px-1.5 py-0.5 font-semibold text-white cursor-pointer"
+                  >
+                    +1
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        );
+      })}
     </div>
   );
 
@@ -1219,16 +1973,49 @@ export function PortfolioView({
     <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
       {oRows.map((row) => {
         const isChecked = selectedItemIds.has(row.item.id);
+        const isCardDragOver =
+          dragOverCardId === row.item.id && draggingCardId !== row.item.id;
+        const showFolderBadge =
+          effectiveFolderId === 'all' ||
+          (showingRolledUpSubfolders && row.item.folderId !== effectiveFolderId);
         return (
           <div
             key={row.item.id}
+            draggable={canManualReorderCards}
+            onDragStart={(e) => {
+              if (!canManualReorderCards) return;
+              e.dataTransfer.effectAllowed = 'move';
+              setDraggingCardId(row.item.id);
+            }}
+            onDragOver={(e) => {
+              if (!canManualReorderCards || !draggingCardId) return;
+              e.preventDefault();
+              setDragOverCardId(row.item.id);
+            }}
+            onDragLeave={() =>
+              setDragOverCardId((prev) => (prev === row.item.id ? null : prev))
+            }
+            onDrop={(e) => {
+              if (!canManualReorderCards) return;
+              e.preventDefault();
+              handleCardDrop(row.item.id);
+            }}
+            onDragEnd={() => {
+              setDraggingCardId(null);
+              setDragOverCardId(null);
+            }}
             className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 text-xs transition-colors ${
-              isChecked
+              isCardDragOver
+                ? 'bg-sky-500/15 ring-1 ring-inset ring-sky-500'
+                : isChecked
                 ? 'bg-sky-500/10'
                 : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
             }`}
           >
             <div className="flex items-center gap-3 min-w-0 flex-1">
+              {canManualReorderCards && (
+                <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600 cursor-grab" />
+              )}
               {selectMode && (
                 <button
                   type="button"
@@ -1264,8 +2051,9 @@ export function PortfolioView({
                     <span>{row.variant.cardNumber}</span>
                     <RarityBadge rarity={row.variant.rarity} size="xs" />
                     <EditionBadge edition={row.item.edition} size="xs" variant="solid" />
-                    <span>· {row.item.condition}</span>
-                    {effectiveFolderId === 'all' && <span>· {row.folderName}</span>}
+                    {showFolderBadge && (
+                      <span className="text-sky-600 dark:text-sky-400">· {row.folderName}</span>
+                    )}
                   </div>
                 </div>
               </button>
@@ -1308,6 +2096,28 @@ export function PortfolioView({
               </div>
 
               <div className="flex items-center gap-1">
+                {canManualReorderCards && activeCardSortMode === 'manual' && (
+                  <>
+                    <button
+                      type="button"
+                      title="Move card up"
+                      aria-label={`Move ${row.variant.nameEn} up`}
+                      onClick={() => nudgeCardOrder(row.item.id, -1)}
+                      className="inline-flex h-7 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="Move card down"
+                      aria-label={`Move ${row.variant.nameEn} down`}
+                      onClick={() => nudgeCardOrder(row.item.id, 1)}
+                      className="inline-flex h-7 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   onClick={() => setMovingItemId(row.item.id)}
@@ -1331,61 +2141,90 @@ export function PortfolioView({
         );
       })}
 
-      {wRows.map((w) => (
-        <div
-          key={`wish-list-${w.item.id}`}
-          className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-rose-500/[0.03] dark:bg-rose-500/[0.06] px-4 py-2.5 text-xs"
-        >
-          <button
-            type="button"
-            onClick={() => onSelectCard(w.variant)}
-            className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+      {wRows.map((w) => {
+        const gapMatch = getWishlistGapMatch(w);
+        return (
+          <div
+            key={`wish-list-${w.item.id}`}
+            className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 bg-rose-500/[0.03] dark:bg-rose-500/[0.06] px-4 py-2.5 text-xs"
           >
-            <CardImage
-              variant={w.variant}
-              preferredLang={w.item.edition === 'EN' ? 'en' : 'jp'}
-              compact
-              className="h-10 w-7 rounded-xs shrink-0 opacity-75"
-            />
-            <div className="min-w-0">
-              <div className="font-semibold text-slate-950 dark:text-white truncate">
-                {w.variant.nameEn}
+            <button
+              type="button"
+              onClick={() => onSelectCard(w.variant)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <CardImage
+                variant={w.variant}
+                preferredLang={w.item.edition === 'EN' ? 'en' : 'jp'}
+                compact
+                className="h-10 w-7 rounded-xs shrink-0 opacity-75"
+              />
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-950 dark:text-white truncate">
+                  {w.variant.nameEn}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-rose-600 dark:text-rose-400">
+                  <span>Wishlisted</span>
+                  <span>· {w.variant.cardNumber}</span>
+                  <RarityBadge rarity={w.variant.rarity} size="xs" />
+                  <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
+                  {(effectiveFolderId === 'all' ||
+                    (showingRolledUpSubfolders && w.item.folderId !== effectiveFolderId)) && (
+                    <span className="text-sky-600 dark:text-sky-400">· {w.folderName}</span>
+                  )}
+                  {gapMatch && (
+                    <span className="font-sans text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                      ·{' '}
+                      {gapMatch.kind === 'exact'
+                        ? `Owned ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`
+                        : gapMatch.kind === 'edition'
+                        ? `${gapMatch.primary.edition} owned ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`
+                        : `${gapMatch.primary.rarity} owned ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`}
+                    </span>
+                  )}
+                </div>
               </div>
-              <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-rose-600 dark:text-rose-400">
-                <span>Wishlisted</span>
-                <span>· {w.variant.cardNumber}</span>
-                <RarityBadge rarity={w.variant.rarity} size="xs" />
-                <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
-                {effectiveFolderId === 'all' && <span>· {w.folderName}</span>}
-              </div>
-            </div>
-          </button>
+            </button>
 
-          <div className="flex items-center gap-3 shrink-0 ml-auto">
-            <span className="font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-              ×{w.qty}
-            </span>
-            <span className="w-24 text-right font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-              {formatIdr(w.totalMarketIdr, true)}
-            </span>
-            <button
-              type="button"
-              onClick={() => onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)}
-              className="rounded bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
-            >
-              {w.qty > 1 ? '+1 Owned' : 'Acquired'}
-            </button>
-            <button
-              type="button"
-              aria-label="Remove wishlisted card"
-              onClick={() => onRemoveWishlistItem(w.item.id)}
-              className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:text-rose-500 cursor-pointer"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+            <div className="flex items-center gap-2 sm:gap-3 shrink-0 ml-auto">
+              <span className="font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                ×{w.qty}
+              </span>
+              <span className="w-24 text-right font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
+                {formatIdr(w.totalMarketIdr, true)}
+              </span>
+              {gapMatch?.kind === 'exact' && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleFulfillWishlistFromOwned(w, gapMatch.primary.item, gapMatch.primary.qty)
+                  }
+                  title={`Move owned copy from ${gapMatch.primary.folderName}`}
+                  className="inline-flex items-center gap-1 rounded bg-sky-600 hover:bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                >
+                  <ArrowRightLeft className="h-3 w-3" />
+                  <span>Move ×{Math.min(w.qty, gapMatch.primary.qty)}</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)}
+                className="rounded bg-emerald-600 hover:bg-emerald-700 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+              >
+                {w.qty > 1 ? '+1 Owned' : 'Acquired'}
+              </button>
+              <button
+                type="button"
+                aria-label="Remove wishlisted card"
+                onClick={() => onRemoveWishlistItem(w.item.id)}
+                className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:text-rose-500 cursor-pointer"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
           </div>
-        </div>
-      ))}
+        );
+      })}
     </div>
   );
 
@@ -1411,11 +2250,41 @@ export function PortfolioView({
         <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
           {oRows.map((row) => {
             const isChecked = selectedItemIds.has(row.item.id);
+            const isCardDragOver =
+              dragOverCardId === row.item.id && draggingCardId !== row.item.id;
+            const showFolderBadge =
+              effectiveFolderId === 'all' ||
+              (showingRolledUpSubfolders && row.item.folderId !== effectiveFolderId);
             return (
               <tr
                 key={row.item.id}
+                draggable={canManualReorderCards}
+                onDragStart={(e) => {
+                  if (!canManualReorderCards) return;
+                  e.dataTransfer.effectAllowed = 'move';
+                  setDraggingCardId(row.item.id);
+                }}
+                onDragOver={(e) => {
+                  if (!canManualReorderCards || !draggingCardId) return;
+                  e.preventDefault();
+                  setDragOverCardId(row.item.id);
+                }}
+                onDragLeave={() =>
+                  setDragOverCardId((prev) => (prev === row.item.id ? null : prev))
+                }
+                onDrop={(e) => {
+                  if (!canManualReorderCards) return;
+                  e.preventDefault();
+                  handleCardDrop(row.item.id);
+                }}
+                onDragEnd={() => {
+                  setDraggingCardId(null);
+                  setDragOverCardId(null);
+                }}
                 className={`transition-colors ${
-                  isChecked
+                  isCardDragOver
+                    ? 'bg-sky-500/15'
+                    : isChecked
                     ? 'bg-sky-500/10'
                     : 'hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
@@ -1457,8 +2326,8 @@ export function PortfolioView({
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{row.variant.cardNumber}</span>
                         <RarityBadge rarity={row.variant.rarity} size="xs" />
-                        {effectiveFolderId === 'all' && (
-                          <span>· {row.folderName}</span>
+                        {showFolderBadge && (
+                          <span className="text-sky-600 dark:text-sky-400">· {row.folderName}</span>
                         )}
                       </div>
                     </div>
@@ -1570,6 +2439,28 @@ export function PortfolioView({
 
                 <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
                   <div className="inline-flex items-center gap-1">
+                    {canManualReorderCards && activeCardSortMode === 'manual' && (
+                      <>
+                        <button
+                          type="button"
+                          title="Move card up"
+                          aria-label={`Move ${row.variant.nameEn} up`}
+                          onClick={() => nudgeCardOrder(row.item.id, -1)}
+                          className="inline-flex h-7 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                        >
+                          <ArrowUp className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          title="Move card down"
+                          aria-label={`Move ${row.variant.nameEn} down`}
+                          onClick={() => nudgeCardOrder(row.item.id, 1)}
+                          className="inline-flex h-7 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 text-slate-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                        >
+                          <ArrowDown className="h-3 w-3" />
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       title="Move to another folder"
@@ -1593,121 +2484,153 @@ export function PortfolioView({
             );
           })}
 
-          {wRows.map((w) => (
-            <tr
-              key={`wish-sec-${w.item.id}`}
-              className="bg-rose-500/[0.03] dark:bg-rose-500/[0.06] hover:bg-rose-500/[0.08] transition-colors"
-            >
-              {selectMode && <td className="py-2.5 pl-4 pr-1"></td>}
-              <td className={`py-2.5 ${selectMode ? 'pl-2' : 'pl-4'} pr-2`}>
-                <button
-                  type="button"
-                  onClick={() => onSelectCard(w.variant)}
-                  className="flex items-center gap-3 text-left cursor-pointer"
-                >
-                  <CardImage
-                    variant={w.variant}
-                    preferredLang={w.item.edition === 'EN' ? 'en' : 'jp'}
-                    compact
-                    className="h-11 w-8 rounded-xs shrink-0 opacity-75"
-                  />
-                  <div className="min-w-0">
-                    <div className="font-semibold text-slate-950 dark:text-white hover:text-sky-500 truncate max-w-[200px]">
-                      {w.variant.nameEn}
+          {wRows.map((w) => {
+            const gapMatch = getWishlistGapMatch(w);
+            return (
+              <tr
+                key={`wish-sec-${w.item.id}`}
+                className="bg-rose-500/[0.03] dark:bg-rose-500/[0.06] hover:bg-rose-500/[0.08] transition-colors"
+              >
+                {selectMode && <td className="py-2.5 pl-4 pr-1"></td>}
+                <td className={`py-2.5 ${selectMode ? 'pl-2' : 'pl-4'} pr-2`}>
+                  <button
+                    type="button"
+                    onClick={() => onSelectCard(w.variant)}
+                    className="flex items-center gap-3 text-left cursor-pointer"
+                  >
+                    <CardImage
+                      variant={w.variant}
+                      preferredLang={w.item.edition === 'EN' ? 'en' : 'jp'}
+                      compact
+                      className="h-11 w-8 rounded-xs shrink-0 opacity-75"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-950 dark:text-white hover:text-sky-500 truncate max-w-[200px]">
+                        {w.variant.nameEn}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-rose-600 dark:text-rose-400">
+                        <span>Wishlisted</span>
+                        <span>· {w.variant.cardNumber}</span>
+                        <RarityBadge rarity={w.variant.rarity} size="xs" />
+                        {(effectiveFolderId === 'all' ||
+                          (showingRolledUpSubfolders && w.item.folderId !== effectiveFolderId)) && (
+                          <span className="text-sky-600 dark:text-sky-400">· {w.folderName}</span>
+                        )}
+                      </div>
+                      {gapMatch && (
+                        <div className="mt-0.5 text-[10px] font-semibold text-sky-600 dark:text-sky-400">
+                          {gapMatch.kind === 'exact'
+                            ? `Owned ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`
+                            : gapMatch.kind === 'edition'
+                            ? `${gapMatch.primary.edition} owned ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`
+                            : `${gapMatch.primary.rarity} owned ×${gapMatch.totalAvailable} in ${gapMatch.primary.folderName}`}
+                        </div>
+                      )}
                     </div>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-rose-600 dark:text-rose-400">
-                      <span>Wishlisted</span>
-                      <span>· {w.variant.cardNumber}</span>
-                      <RarityBadge rarity={w.variant.rarity} size="xs" />
-                      {effectiveFolderId === 'all' && <span>· {w.folderName}</span>}
-                    </div>
+                  </button>
+                </td>
+
+                <td className="py-2.5 px-2 whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1.5">
+                    <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
+                    <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
+                      Needed
+                    </span>
                   </div>
-                </button>
-              </td>
+                </td>
 
-              <td className="py-2.5 px-2 whitespace-nowrap">
-                <div className="inline-flex items-center gap-1.5">
-                  <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
-                  <span className="font-mono text-[10px] text-rose-600 dark:text-rose-400">
-                    Needed
-                  </span>
-                </div>
-              </td>
+                <td className="py-2.5 px-2">
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Decrease needed copies"
+                      onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty - 1 })}
+                      className="flex h-6 w-6 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="w-7 text-center font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400">
+                      {w.qty}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase needed copies"
+                      onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty + 1 })}
+                      className="flex h-6 w-6 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </td>
 
-              <td className="py-2.5 px-2">
-                <div className="flex items-center justify-center gap-1">
-                  <button
-                    type="button"
-                    aria-label="Decrease needed copies"
-                    onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty - 1 })}
-                    className="flex h-6 w-6 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Minus className="h-3 w-3" />
-                  </button>
-                  <span className="w-7 text-center font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400">
-                    {w.qty}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Increase needed copies"
-                    onClick={() => onUpdateWishlistItem(w.item.id, { quantity: w.qty + 1 })}
-                    className="flex h-6 w-6 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
-                  >
-                    <Plus className="h-3 w-3" />
-                  </button>
-                </div>
-              </td>
+                <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  {w.item.targetPriceIdr ? formatIdr(w.item.targetPriceIdr) : '—'}
+                </td>
 
-              <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                {w.item.targetPriceIdr ? formatIdr(w.item.targetPriceIdr) : '—'}
-              </td>
+                <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
+                  {formatIdr(w.unitMarketIdr)}
+                </td>
 
-              <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                {formatIdr(w.unitMarketIdr)}
-              </td>
+                <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                  {formatIdr(w.totalMarketIdr)}
+                </td>
 
-              <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                {formatIdr(w.totalMarketIdr)}
-              </td>
-
-              <td className="py-2.5 px-2 text-right whitespace-nowrap">
-                <div className="inline-flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)
-                    }
-                    className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
-                  >
-                    <Check className="h-3 w-3" />
-                    <span>{w.qty > 1 ? '+1 Owned' : 'Acquired'}</span>
-                  </button>
-                  {w.qty > 1 && (
+                <td className="py-2.5 px-2 text-right whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1.5">
+                    {gapMatch?.kind === 'exact' && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleFulfillWishlistFromOwned(
+                            w,
+                            gapMatch.primary.item,
+                            gapMatch.primary.qty
+                          )
+                        }
+                        title={`Move owned copy from ${gapMatch.primary.folderName}`}
+                        className="inline-flex items-center gap-1 rounded-md bg-sky-600 hover:bg-sky-700 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                      >
+                        <ArrowRightLeft className="h-3 w-3" />
+                        <span>Move ×{Math.min(w.qty, gapMatch.primary.qty)}</span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() =>
-                        onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, w.qty)
+                        onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, 1)
                       }
-                      className="rounded-md border border-emerald-600/40 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 px-2 py-1 text-[11px] font-semibold text-white cursor-pointer"
                     >
-                      All ({w.qty})
+                      <Check className="h-3 w-3" />
+                      <span>{w.qty > 1 ? '+1 Owned' : 'Acquired'}</span>
                     </button>
-                  )}
-                </div>
-              </td>
+                    {w.qty > 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAcquireWishlistCopies(w.item, w.variant, w.unitMarketIdr, w.qty)
+                        }
+                        className="rounded-md border border-emerald-600/40 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                      >
+                        All ({w.qty})
+                      </button>
+                    )}
+                  </div>
+                </td>
 
-              <td className="py-2.5 pl-2 pr-4 text-right">
-                <button
-                  type="button"
-                  aria-label="Remove wishlisted card from this folder"
-                  onClick={() => onRemoveWishlistItem(w.item.id)}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:text-rose-500 cursor-pointer"
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
-              </td>
-            </tr>
-          ))}
+                <td className="py-2.5 pl-2 pr-4 text-right">
+                  <button
+                    type="button"
+                    aria-label="Remove wishlisted card from this folder"
+                    onClick={() => onRemoveWishlistItem(w.item.id)}
+                    className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:text-rose-500 cursor-pointer"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
@@ -1802,9 +2725,9 @@ export function PortfolioView({
                           ×{row.item.quantity}
                         </span>
                       )}
-                      <div className="pointer-events-none absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
-                        <EditionBadge edition={row.item.edition} size="xs" variant="solid" />
+                      <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1">
                         <RarityBadge rarity={row.variant.rarity} size="xs" variant="solid" />
+                        <EditionBadge edition={row.item.edition} size="xs" variant="solid" />
                       </div>
                     </button>
 
@@ -1813,8 +2736,16 @@ export function PortfolioView({
                         <div className="truncate font-semibold text-slate-900 dark:text-white">
                           {row.variant.nameEn}
                         </div>
-                        <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
+                        <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
                           {formatIdr(row.totalMarketIdr, true)}
+                          {(effectiveFolderId === 'all' ||
+                            (showingRolledUpSubfolders &&
+                              row.item.folderId !== effectiveFolderId)) && (
+                            <span className="text-sky-600 dark:text-sky-400">
+                              {' '}
+                              · {row.folderName}
+                            </span>
+                          )}
                         </div>
                       </div>
                       <button
@@ -1851,9 +2782,9 @@ export function PortfolioView({
                       <Heart className="h-2.5 w-2.5 fill-current" />
                       ×{w.qty}
                     </span>
-                    <div className="pointer-events-none absolute right-1.5 top-1.5 flex flex-col items-end gap-1">
-                      <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
+                    <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1">
                       <RarityBadge rarity={w.variant.rarity} size="xs" variant="solid" />
+                      <EditionBadge edition={w.item.edition} size="xs" variant="solid" />
                     </div>
                   </button>
                   <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] sm:text-[11px]">
@@ -1915,6 +2846,17 @@ export function PortfolioView({
             isSelected
               ? 'text-emerald-600 dark:text-emerald-400'
               : 'text-emerald-500/80 dark:text-emerald-400/80'
+          }`}
+        />
+      );
+    }
+    if (folder.id === STAPLES_FOLDER_ID) {
+      return (
+        <Bookmark
+          className={`h-4 w-4 shrink-0 ${
+            isSelected
+              ? 'text-indigo-600 dark:text-indigo-400'
+              : 'text-indigo-500/80 dark:text-indigo-400/80'
           }`}
         />
       );
@@ -2024,6 +2966,7 @@ export function PortfolioView({
               <button
                 type="button"
                 onClick={() => {
+                  setNewFolderParentId(null);
                   setCreatingFolder((v) => !v);
                   setMobileFoldersOpen(true);
                 }}
@@ -2062,6 +3005,27 @@ export function PortfolioView({
                   aria-label="New folder name"
                   className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2.5 py-1.5 text-xs text-slate-950 dark:text-white focus:border-sky-500 focus:outline-none"
                 />
+                <div className="space-y-1">
+                  <label className="block text-[10px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                    Parent Folder
+                  </label>
+                  <select
+                    aria-label="Parent folder"
+                    value={newFolderParentId || ''}
+                    onChange={(e) => setNewFolderParentId(e.target.value || null)}
+                    className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 px-2 py-1 text-xs text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
+                  >
+                    <option value="">Root (Top Level)</option>
+                    {allTreeRows
+                      .filter((r) => !isDefaultFolderId(r.folder.id))
+                      .map((r) => (
+                        <option key={r.folder.id} value={r.folder.id}>
+                          {'— '.repeat(r.depth)}
+                          {r.folder.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
                 <div className="grid grid-cols-2 rounded-lg bg-slate-200/70 dark:bg-slate-800 p-0.5 text-[11px]">
                   <button
                     type="button"
@@ -2092,6 +3056,7 @@ export function PortfolioView({
                     onClick={() => {
                       setCreatingFolder(false);
                       setNewFolderName('');
+                      setNewFolderParentId(null);
                     }}
                     className="rounded-md px-2.5 py-1 text-xs text-slate-500 hover:text-slate-900 dark:hover:text-white cursor-pointer"
                   >
@@ -2135,7 +3100,7 @@ export function PortfolioView({
                   <div className="min-w-0">
                     <div className="text-xs font-semibold truncate">All Active Folders</div>
                     <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                      {allActiveSummary.copies} owned · excl. Sold
+                      {allActiveSummary.copies} owned · excl. Sold &amp; Staples
                     </div>
                   </div>
                 </div>
@@ -2144,89 +3109,224 @@ export function PortfolioView({
                 </span>
               </button>
 
-              {folders.map((folder) => {
+              {visibleTreeRows.map(({ folder, depth, hasChildren }) => {
                 const stat = folderStats.get(folder.id) || {
                   ownedCopies: 0,
                   ownedValueIdr: 0,
                   wishlistCopies: 0,
                   wishlistValueIdr: 0,
                 };
+                const rollup = folderRollupStats.get(folder.id) || {
+                  totalOwnedCopies: stat.ownedCopies,
+                  nestedOwnedCopies: 0,
+                  totalOwnedValueIdr: stat.ownedValueIdr,
+                  totalWishlistCopies: stat.wishlistCopies,
+                };
                 const isSelected = effectiveFolderId === folder.id;
                 const isUnfoldered = folder.id === DEFAULT_FOLDER_ID;
                 const isSold = folder.id === SOLD_FOLDER_ID;
+                const isStaples = folder.id === STAPLES_FOLDER_ID;
+                const isCustom = !isDefaultFolderId(folder.id);
+                const isCollapsed = collapsedFolderIds.has(folder.id);
+                const isDragOver =
+                  dragOverFolderId === folder.id && draggingFolderId !== folder.id;
+                const depthIndentClass =
+                  depth === 0
+                    ? 'pl-3'
+                    : depth === 1
+                    ? 'pl-6'
+                    : depth === 2
+                    ? 'pl-9'
+                    : depth === 3
+                    ? 'pl-12'
+                    : 'pl-14';
                 return (
-                  <button
+                  <div
                     key={folder.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedFolderId(folder.id);
-                      setWishlistPickerOpen(false);
-                      setQuickAddOpen(false);
-                      setRenamingFolderId(null);
-                      setMobileFoldersOpen(false);
+                    draggable={isCustom}
+                    onDragStart={(e) => {
+                      if (!isCustom) return;
+                      e.dataTransfer.effectAllowed = 'move';
+                      setDraggingFolderId(folder.id);
                     }}
-                    className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors cursor-pointer ${
-                      isUnfoldered
+                    onDragOver={(e) => {
+                      if (!isCustom || !draggingFolderId) return;
+                      e.preventDefault();
+                      setDragOverFolderId(folder.id);
+                    }}
+                    onDragLeave={() =>
+                      setDragOverFolderId((prev) => (prev === folder.id ? null : prev))
+                    }
+                    onDrop={(e) => {
+                      if (!isCustom) return;
+                      e.preventDefault();
+                      handleFolderDrop(folder);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingFolderId(null);
+                      setDragOverFolderId(null);
+                    }}
+                    className={`group flex w-full items-center justify-between gap-1.5 ${depthIndentClass} pr-2.5 py-2.5 transition-colors ${
+                      isDragOver
+                        ? 'ring-2 ring-inset ring-sky-500 bg-sky-500/15'
+                        : isUnfoldered
                         ? isSelected
                           ? 'border-l-4 border-l-amber-500 bg-amber-100/80 dark:bg-amber-500/20 text-slate-950 dark:text-white'
                           : 'border-l-4 border-l-amber-500/80 bg-amber-50/70 dark:bg-amber-500/10 text-amber-950 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-500/15'
+                        : isStaples
+                        ? isSelected
+                          ? 'border-l-4 border-l-indigo-500 bg-indigo-100/80 dark:bg-indigo-500/20 text-slate-950 dark:text-white'
+                          : 'border-l-4 border-l-indigo-500/80 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-950 dark:text-indigo-100 hover:bg-indigo-100/70 dark:hover:bg-indigo-500/15'
                         : isSold
-                          ? isSelected
-                            ? 'border-l-4 border-l-emerald-500 bg-emerald-100/80 dark:bg-emerald-500/20 text-slate-950 dark:text-white'
-                            : 'border-l-4 border-l-emerald-500/80 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-950 dark:text-emerald-100 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/15'
-                          : isSelected
-                            ? 'bg-sky-50 dark:bg-sky-500/10 text-slate-950 dark:text-white'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
+                        ? isSelected
+                          ? 'border-l-4 border-l-emerald-500 bg-emerald-100/80 dark:bg-emerald-500/20 text-slate-950 dark:text-white'
+                          : 'border-l-4 border-l-emerald-500/80 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-950 dark:text-emerald-100 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/15'
+                        : isSelected
+                        ? 'bg-sky-50 dark:bg-sky-500/10 text-slate-950 dark:text-white'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                     }`}
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      {renderFolderIcon(folder, isSelected)}
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span className="text-xs font-bold truncate">{folder.name}</span>
-                          {isUnfoldered && (
-                            <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300 shrink-0">
-                              Default
-                            </span>
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                      {hasChildren ? (
+                        <button
+                          type="button"
+                          aria-label={isCollapsed ? `Expand ${folder.name}` : `Collapse ${folder.name}`}
+                          onClick={() => toggleFolderCollapsed(folder.id)}
+                          className="shrink-0 rounded p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                        >
+                          {isCollapsed ? (
+                            <ChevronRight className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
                           )}
-                          {isSold && (
-                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300 shrink-0">
-                              Sold
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex items-center gap-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                          <span>
-                            {stat.ownedCopies}
-                            {isSold ? ' sold' : ''}
-                          </span>
-                          {stat.wishlistCopies > 0 && (
-                            <>
-                              <span aria-hidden="true">·</span>
-                              <span className="text-rose-500 dark:text-rose-400">
-                                +{stat.wishlistCopies}w
+                        </button>
+                      ) : isCustom ? (
+                        <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600 cursor-grab" />
+                      ) : null}
+
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedFolderId(folder.id);
+                          setWishlistPickerOpen(false);
+                          setQuickAddOpen(false);
+                          setRenamingFolderId(null);
+                          setMobileFoldersOpen(false);
+                        }}
+                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        {renderFolderIcon(folder, isSelected)}
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 min-w-0">
+                            <span className="text-xs font-bold truncate">{folder.name}</span>
+                            {isUnfoldered && (
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300 shrink-0">
+                                Default
                               </span>
-                            </>
-                          )}
-                          <span aria-hidden="true">·</span>
-                          <span
-                            className={
-                              isSold
-                                ? 'text-emerald-600 dark:text-emerald-400'
-                                : folder.isPile
-                                ? 'text-amber-600 dark:text-amber-400'
-                                : 'text-sky-600 dark:text-sky-400'
-                            }
-                          >
-                            {folder.isPile ? 'Pile' : 'Deck'}
-                          </span>
+                            )}
+                            {isStaples && (
+                              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-800 dark:text-indigo-300 shrink-0">
+                                Staples
+                              </span>
+                            )}
+                            {isSold && (
+                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300 shrink-0">
+                                Sold
+                              </span>
+                            )}
+                            {folder.excludeFromValuation && !isSold && !isStaples && (
+                              <span
+                                title="Excluded from portfolio totals"
+                                className="rounded bg-slate-500/20 px-1 py-0.5 text-[9px] font-bold uppercase text-slate-600 dark:text-slate-300 shrink-0"
+                              >
+                                Excl.
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                            <span>
+                              {stat.ownedCopies}
+                              {rollup.nestedOwnedCopies > 0
+                                ? ` (+${rollup.nestedOwnedCopies})`
+                                : ''}
+                              {isSold ? ' sold' : isStaples ? ' template' : ''}
+                            </span>
+                            {rollup.totalWishlistCopies > 0 && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="text-rose-500 dark:text-rose-400">
+                                  +{rollup.totalWishlistCopies}w
+                                </span>
+                              </>
+                            )}
+                            <span aria-hidden="true">·</span>
+                            <span
+                              className={
+                                isSold
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : isStaples
+                                  ? 'text-indigo-600 dark:text-indigo-400'
+                                  : folder.isPile
+                                  ? 'text-amber-600 dark:text-amber-400'
+                                  : 'text-sky-600 dark:text-sky-400'
+                              }
+                            >
+                              {folder.isPile ? 'Pile' : 'Deck'}
+                            </span>
+                          </div>
                         </div>
-                      </div>
+                      </button>
                     </div>
-                    <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
-                      {formatIdr(stat.ownedValueIdr, true)}
-                    </span>
-                  </button>
+
+                    <div className="flex items-center gap-1 shrink-0">
+                      {isCustom && (
+                        <div className="hidden group-hover:flex items-center gap-0.5">
+                          <button
+                            type="button"
+                            title="New subfolder inside this folder"
+                            aria-label={`New subfolder inside ${folder.name}`}
+                            onClick={() => {
+                              setNewFolderParentId(folder.id);
+                              setCreatingFolder(true);
+                              setMobileFoldersOpen(true);
+                            }}
+                            className="rounded p-0.5 text-slate-400 hover:bg-sky-500/10 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Move folder up"
+                            aria-label={`Move ${folder.name} up`}
+                            onClick={() => nudgeFolderOrder(folder, -1)}
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            <ArrowUp className="h-3 w-3" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Move folder down"
+                            aria-label={`Move ${folder.name} down`}
+                            onClick={() => nudgeFolderOrder(folder, 1)}
+                            className="rounded p-0.5 text-slate-400 hover:bg-slate-200/70 dark:hover:bg-slate-700 cursor-pointer"
+                          >
+                            <ArrowDown className="h-3 w-3" />
+                          </button>
+                        </div>
+                      )}
+                      <span
+                        className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
+                          isStaples
+                            ? 'text-indigo-600 dark:text-indigo-400'
+                            : 'text-slate-700 dark:text-slate-300'
+                        }`}
+                      >
+                        {isStaples
+                          ? 'Not counted'
+                          : formatIdr(rollup.totalOwnedValueIdr, true)}
+                      </span>
+                    </div>
+                  </div>
                 );
               })}
             </div>
@@ -2240,11 +3340,43 @@ export function PortfolioView({
             className={`rounded-xl border p-4 sm:p-5 space-y-4 ${
               activeFolder?.id === DEFAULT_FOLDER_ID
                 ? 'border-amber-400/60 dark:border-amber-500/40 border-l-4 border-l-amber-500 bg-amber-50/40 dark:bg-[#111827]'
+                : isStaplesFolder
+                ? 'border-indigo-400/60 dark:border-indigo-500/40 border-l-4 border-l-indigo-500 bg-indigo-50/40 dark:bg-[#111827]'
                 : isSoldFolder
-                  ? 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/40 dark:bg-[#111827]'
-                  : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
+                ? 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/40 dark:bg-[#111827]'
+                : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
             }`}
           >
+            {activeFolder && activeBreadcrumbs.length > 0 && (
+              <nav aria-label="Folder breadcrumbs" className="flex flex-wrap items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                <button
+                  type="button"
+                  onClick={() => setSelectedFolderId('all')}
+                  className="hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                >
+                  All Active
+                </button>
+                {activeBreadcrumbs.map((crumb, idx) => (
+                  <span key={crumb.id} className="inline-flex items-center gap-1">
+                    <ChevronRight className="h-3 w-3" />
+                    {idx === activeBreadcrumbs.length - 1 ? (
+                      <span className="font-semibold text-slate-800 dark:text-slate-200">
+                        {crumb.name}
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedFolderId(crumb.id)}
+                        className="hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                      >
+                        {crumb.name}
+                      </button>
+                    )}
+                  </span>
+                ))}
+              </nav>
+            )}
+
             <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
               <div className="min-w-0 flex items-start gap-2.5">
                 {sidebarCollapsedDesktop && (
@@ -2262,7 +3394,7 @@ export function PortfolioView({
 
                 <div className="min-w-0">
                   {renamingFolderId && activeFolder && renamingFolderId === activeFolder.id ? (
-                    <form onSubmit={handleRenameSubmit} className="flex items-center gap-2">
+                    <form onSubmit={handleRenameSubmit} className="flex flex-wrap items-center gap-2">
                       <input
                         type="text"
                         autoFocus
@@ -2271,6 +3403,32 @@ export function PortfolioView({
                         onChange={(e) => setRenameText(e.target.value)}
                         className="rounded-lg border border-sky-500 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 text-sm font-semibold text-slate-950 dark:text-white focus:outline-none"
                       />
+                      <select
+                        aria-label="Parent folder"
+                        value={activeFolder.parentId || ''}
+                        onChange={(e) =>
+                          onUpdateFolder(activeFolder.id, {
+                            parentId: e.target.value || null,
+                          })
+                        }
+                        className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-xs text-slate-800 dark:text-slate-200 focus:border-sky-500 focus:outline-none"
+                      >
+                        <option value="">Parent: Root</option>
+                        {allTreeRows
+                          .filter((r) => {
+                            if (isDefaultFolderId(r.folder.id) || r.folder.id === activeFolder.id) {
+                              return false;
+                            }
+                            const descendants = getDescendantFolderIds(folders, activeFolder.id);
+                            return !descendants.has(r.folder.id);
+                          })
+                          .map((r) => (
+                            <option key={r.folder.id} value={r.folder.id}>
+                              Parent: {'— '.repeat(r.depth)}
+                              {r.folder.name}
+                            </option>
+                          ))}
+                      </select>
                       <button
                         type="submit"
                         className="rounded-md bg-sky-600 px-2.5 py-1 text-xs font-semibold text-white cursor-pointer"
@@ -2299,9 +3457,10 @@ export function PortfolioView({
                           className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 font-display text-base font-bold text-slate-950 dark:text-white focus:border-sky-500 focus:outline-none"
                         >
                           <option value="all">All Active Folders</option>
-                          {folders.map((f) => (
-                            <option key={f.id} value={f.id}>
-                              {f.name} ({folderCopyCounts.get(f.id) ?? 0})
+                          {allTreeRows.map((r) => (
+                            <option key={r.folder.id} value={r.folder.id}>
+                              {'— '.repeat(r.depth)}
+                              {r.folder.name} ({folderCopyCounts.get(r.folder.id) ?? 0})
                             </option>
                           ))}
                         </select>
@@ -2310,11 +3469,11 @@ export function PortfolioView({
                           {activeFolder ? activeFolder.name : 'All Active Folders'}
                         </h2>
                       )}
-                      {activeFolder && !activeFolder.isDefault && (
+                      {activeFolder && !isDefaultFolderId(activeFolder.id) && (
                         <div className="flex items-center gap-1">
                           <button
                             type="button"
-                            aria-label="Rename folder"
+                            aria-label="Rename or nest folder"
                             onClick={() => {
                               setRenamingFolderId(activeFolder.id);
                               setRenameText(activeFolder.name);
@@ -2322,6 +3481,20 @@ export function PortfolioView({
                             className="p-1 text-slate-400 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
                           >
                             <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="New subfolder"
+                            title="Create subfolder inside this folder"
+                            onClick={() => {
+                              setNewFolderParentId(activeFolder.id);
+                              setCreatingFolder(true);
+                              setSidebarCollapsedDesktop(false);
+                              setMobileFoldersOpen(true);
+                            }}
+                            className="p-1 text-slate-400 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                          >
+                            <FolderPlus className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
@@ -2338,11 +3511,13 @@ export function PortfolioView({
                   <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                     {isSoldFolder
                       ? 'Sold cards archive — excluded from active collection value on Overview and WTS suggestions'
+                      : isStaplesFolder
+                      ? 'Support Staples — reusable template core (never counted toward portfolio cards or value)'
                       : activeFolder
                       ? activeFolder.isPile
                         ? 'Pile of Cards — freeform stack with Grid, Binder, Compact, List, and Table views'
                         : 'Deck Mode — separated into collapsible Oshi, Holomem, Support, and Cheer sections'
-                      : 'Combined active valuation across every collection folder (excludes Sold)'}
+                      : 'Combined active valuation across every included collection folder (excludes Sold, Support Staples & excluded folders)'}
                   </p>
                 </div>
               </div>
@@ -2381,6 +3556,92 @@ export function PortfolioView({
                     </button>
                   </div>
 
+                  {activeDescendantIds.size > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIncludeNestedCards((v) => !v)}
+                      title="Toggle showing cards inside nested subfolders"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        includeNestedCards
+                          ? 'border-sky-500/60 bg-sky-500/10 text-sky-700 dark:text-sky-300'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300'
+                      }`}
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                      <span>
+                        {includeNestedCards ? 'Nested Cards Included' : 'Direct Only'}
+                      </span>
+                    </button>
+                  )}
+
+                  {!isSoldFolder && !isStaplesFolder && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateFolder(activeFolder.id, {
+                          excludeFromValuation: !activeFolder.excludeFromValuation,
+                        })
+                      }
+                      title="Toggle whether this folder counts toward total portfolio valuation"
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        activeFolder.excludeFromValuation
+                          ? 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-slate-400'
+                      }`}
+                    >
+                      {activeFolder.excludeFromValuation ? (
+                        <EyeOff className="h-3.5 w-3.5" />
+                      ) : (
+                        <Eye className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {activeFolder.excludeFromValuation ? 'Excluded from Total' : 'Included in Total'}
+                      </span>
+                    </button>
+                  )}
+
+                  {!isSoldFolder && !isStaplesFolder && (
+                    <button
+                      type="button"
+                      disabled={importBusy || (folderCopyCounts.get(STAPLES_FOLDER_ID) ?? 0) === 0}
+                      onClick={() => setStapleImportSourceId(STAPLES_FOLDER_ID)}
+                      title="Preview and copy missing cards from Support Staples into this folder"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <PackagePlus className="h-3.5 w-3.5" />
+                      <span>
+                        Import Staples ({folderCopyCounts.get(STAPLES_FOLDER_ID) ?? 0})
+                      </span>
+                    </button>
+                  )}
+
+                  {!isSoldFolder && (
+                    <select
+                      aria-label="Import cards from another folder"
+                      value=""
+                      disabled={importBusy}
+                      onChange={(e) => {
+                        if (e.target.value) setStapleImportSourceId(e.target.value);
+                      }}
+                      className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-sky-500 focus:outline-none cursor-pointer"
+                    >
+                      <option value="">Import from Folder...</option>
+                      {allTreeRows
+                        .filter(
+                          (r) =>
+                            r.folder.id !== activeFolder.id &&
+                            r.folder.id !== SOLD_FOLDER_ID &&
+                            (folderCopyCounts.get(r.folder.id) ?? 0) > 0
+                        )
+                        .map((r) => (
+                          <option key={r.folder.id} value={r.folder.id}>
+                            {'— '.repeat(r.depth)}
+                            {r.folder.name} ({folderCopyCounts.get(r.folder.id) ?? 0})
+                          </option>
+                        ))}
+                    </select>
+                  )}
+
                   {/* Quick Multi-Card Deck Wishlister / Add Cards */}
                   <button
                     type="button"
@@ -2418,6 +3679,41 @@ export function PortfolioView({
                 </div>
               )}
             </div>
+
+            {importFeedback && (
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-indigo-500/30 bg-indigo-500/10 px-3 py-2 text-xs text-indigo-800 dark:text-indigo-200">
+                <span>{importFeedback}</span>
+                <button
+                  type="button"
+                  onClick={() => setImportFeedback(null)}
+                  className="text-indigo-600 dark:text-indigo-300 hover:opacity-75 cursor-pointer"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            )}
+
+            {activeFolder && activeChildFolders.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 border-t border-slate-100 dark:border-slate-800 pt-3">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  Subfolders:
+                </span>
+                {activeChildFolders.map((child) => (
+                  <button
+                    key={child.id}
+                    type="button"
+                    onClick={() => setSelectedFolderId(child.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-400 cursor-pointer"
+                  >
+                    <Folder className="h-3 w-3 text-sky-500" />
+                    <span>{child.name}</span>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      ({folderCopyCounts.get(child.id) ?? 0})
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
 
             {/* DRAWER 1: Quick Multi-Card Wishlist / Deck Builder Search */}
             {activeFolder && quickAddOpen && (
@@ -2749,14 +4045,41 @@ export function PortfolioView({
             >
               <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
                 <span className="font-display font-bold text-slate-950 dark:text-white">
-                  {isSoldFolder ? 'Sold Summary' : 'Valuation Summary'}
+                  {isSoldFolder
+                    ? 'Sold Summary'
+                    : isStaplesFolder
+                    ? 'Support Staples Template'
+                    : 'Valuation Summary'}
                 </span>
+                {isStaplesFolder && (
+                  <span className="rounded bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-indigo-700 dark:text-indigo-300">
+                    Not counted in Portfolio (0 copies · Rp 0)
+                  </span>
+                )}
+                {activeFolder?.excludeFromValuation && !isSoldFolder && !isStaplesFolder && (
+                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
+                    Excluded from Total
+                  </span>
+                )}
+                {effectiveFolderId === 'all' && totals.excludedCopies > 0 && (
+                  <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
+                    ({totals.excludedCopies} copies excluded)
+                  </span>
+                )}
                 {summaryCollapsed && (
                   <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                    {formatIdr(totals.marketIdr)} · {totals.copies} {isSoldFolder ? 'sold' : 'owned'}
-                    {!isSoldFolder && totals.wishlistCopies > 0
-                      ? ` · +${totals.wishlistCopies} wishlisted`
-                      : ''}
+                    {isStaplesFolder
+                      ? `Rp 0 portfolio · ${totals.templateCopies} staple template (Ref ${formatIdr(
+                          totals.templateReferenceIdr,
+                          true
+                        )})`
+                      : `${formatIdr(totals.marketIdr)} · ${totals.copies} ${
+                          isSoldFolder ? 'sold' : 'owned'
+                        }${
+                          !isSoldFolder && totals.wishlistCopies > 0
+                            ? ` · +${totals.wishlistCopies} wishlisted`
+                            : ''
+                        }`}
                   </span>
                 )}
               </div>
@@ -2774,19 +4097,29 @@ export function PortfolioView({
               <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
                 <div className="p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {isSoldFolder ? 'Sold Market Reference (IDR)' : 'Owned Value (IDR)'}
+                    {isSoldFolder
+                      ? 'Sold Market Reference (IDR)'
+                      : isStaplesFolder
+                      ? 'Portfolio Value (IDR)'
+                      : 'Owned Value (IDR)'}
                   </div>
                   <div className="mt-1.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
                     {formatIdr(totals.marketIdr)}
                   </div>
                   <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                    JP {formatIdr(totals.jpValueIdr, true)} · EN {formatIdr(totals.enValueIdr, true)}
+                    {isStaplesFolder
+                      ? `Ref value: ${formatIdr(totals.templateReferenceIdr, true)} (not added)`
+                      : `JP ${formatIdr(totals.jpValueIdr, true)} · EN ${formatIdr(totals.enValueIdr, true)}`}
                   </div>
                 </div>
 
                 <div className="p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {isSoldFolder ? 'Market vs Cost Basis' : 'Unrealized P&L'}
+                    {isSoldFolder
+                      ? 'Market vs Cost Basis'
+                      : isStaplesFolder
+                      ? 'Template Valuation Impact'
+                      : 'Unrealized P&L'}
                   </div>
                   <div
                     className={`mt-1.5 font-mono text-xl font-bold tabular-nums ${
@@ -2797,11 +4130,14 @@ export function PortfolioView({
                         : 'text-slate-950 dark:text-white'
                     }`}
                   >
-                    {totals.pnlIdr > 0 ? '+' : ''}
-                    {formatIdr(totals.pnlIdr)}
+                    {isStaplesFolder
+                      ? 'Excluded'
+                      : `${totals.pnlIdr > 0 ? '+' : ''}${formatIdr(totals.pnlIdr)}`}
                   </div>
                   <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                    {totals.costIdr > 0
+                    {isStaplesFolder
+                      ? 'Staples count only when imported to a deck'
+                      : totals.costIdr > 0
                       ? `${totals.pnlPct >= 0 ? '+' : ''}${totals.pnlPct.toFixed(1)}% vs ${formatIdr(totals.costIdr, true)}`
                       : 'Track cost in Table view'}
                   </div>
@@ -2809,13 +4145,23 @@ export function PortfolioView({
 
                 <div className="p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {isSoldFolder ? 'Sold Cards Count' : 'Deck / Folder Count'}
+                    {isSoldFolder
+                      ? 'Sold Cards Count'
+                      : isStaplesFolder
+                      ? 'Portfolio Count'
+                      : 'Deck / Folder Count'}
                   </div>
                   <div className="mt-1.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
-                    {totals.copies.toLocaleString()} {isSoldFolder ? 'sold' : 'owned'}
+                    {isStaplesFolder
+                      ? '0 counted'
+                      : `${totals.copies.toLocaleString()} ${isSoldFolder ? 'sold' : 'owned'}`}
                   </div>
                   <div className="mt-1 font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    {isSoldFolder
+                    {isStaplesFolder
+                      ? `${totals.templateCopies} staple template cop${
+                          totals.templateCopies === 1 ? 'y' : 'ies'
+                        }`
+                      : isSoldFolder
                       ? `${totals.unique} unique variant${totals.unique === 1 ? '' : 's'}`
                       : `+${totals.wishlistCopies} wishlisted · ${totals.copies + totals.wishlistCopies} total`}
                   </div>
@@ -2823,7 +4169,11 @@ export function PortfolioView({
 
                 <div className="p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
-                    {isSoldFolder ? 'Logged Cost Basis (IDR)' : 'Missing Cost to Complete'}
+                    {isSoldFolder
+                      ? 'Logged Cost Basis (IDR)'
+                      : isStaplesFolder
+                      ? 'Template Wishlist Ref'
+                      : 'Missing Cost to Complete'}
                   </div>
                   <div
                     className={`mt-1.5 font-mono text-xl font-bold tabular-nums ${
@@ -2854,18 +4204,32 @@ export function PortfolioView({
           {!hasAnyVisibleCards ? (
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-6 py-14 text-center">
               <h3 className="font-display text-base font-bold text-slate-950 dark:text-white">
-                {isSoldFolder
+                {hasActivePortfolioFilters
+                  ? 'No cards match your current filters'
+                  : isSoldFolder
                   ? 'No cards marked as Sold yet'
                   : activeFolder
                   ? `“${activeFolder.name}” has no cards yet`
                   : 'Your Hololive OCG portfolio is empty'}
               </h3>
               <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
-                {isSoldFolder
+                {hasActivePortfolioFilters
+                  ? 'Try clearing or adjusting your card type, bloom, support subtype, No Alt Art, or edition filter.'
+                  : isSoldFolder
                   ? 'Use the Move or Sold button on any card in your portfolio to archive sold copies here.'
                   : 'Add cards from Market Catalog, import a deck list, or move cards here from another folder.'}
               </p>
               <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                {hasActivePortfolioFilters && (
+                  <button
+                    type="button"
+                    onClick={resetPortfolioFilters}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset Filters</span>
+                  </button>
+                )}
                 {activeFolder && (
                   <button
                     type="button"
@@ -2933,6 +4297,102 @@ export function PortfolioView({
                       </button>
                     ))}
                   </div>
+
+                  {/* Card Type Filter */}
+                  <select
+                    aria-label="Filter by card type"
+                    value={cardTypeFilter}
+                    onChange={(e) => {
+                      const next = e.target.value as 'all' | CardCategory;
+                      setCardTypeFilter(next);
+                      if (next !== 'holomem') setHolomemBloomFilter('all');
+                      if (next !== 'support') setSupportSubtypeFilter('all');
+                    }}
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-sky-500 focus:outline-none cursor-pointer"
+                  >
+                    <option value="all">All Card Types</option>
+                    <option value="oshi">Oshi</option>
+                    <option value="holomem">Holomem</option>
+                    <option value="support">Support</option>
+                    <option value="cheer">Cheer</option>
+                  </select>
+
+                  {cardTypeFilter === 'holomem' && (
+                    <select
+                      aria-label="Filter Holomem bloom stage"
+                      value={holomemBloomFilter}
+                      onChange={(e) =>
+                        setHolomemBloomFilter(e.target.value as HolomemBloomFilter)
+                      }
+                      className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 focus:border-sky-500 focus:outline-none cursor-pointer"
+                    >
+                      <option value="all">All Holomem Stages</option>
+                      <option value="debut">Debut</option>
+                      <option value="1st">1st</option>
+                      <option value="2nd">2nd</option>
+                      <option value="buzz">Buzz</option>
+                      <option value="spot">Spot</option>
+                    </select>
+                  )}
+
+                  {cardTypeFilter === 'support' && (
+                    <select
+                      aria-label="Filter Support subtype"
+                      value={supportSubtypeFilter}
+                      onChange={(e) =>
+                        setSupportSubtypeFilter(e.target.value as SupportSubtypeFilter)
+                      }
+                      className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 focus:border-emerald-500 focus:outline-none cursor-pointer"
+                    >
+                      <option value="all">All Support Subtypes</option>
+                      <option value="fan">Fan</option>
+                      <option value="mascot">Mascot</option>
+                      <option value="event">Event</option>
+                      <option value="tool">Tool</option>
+                      <option value="item">Item</option>
+                      <option value="staff">Staff</option>
+                      <option value="limited">Limited</option>
+                    </select>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={() => setNoAltArtOnly((v) => !v)}
+                    className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      noAltArtOnly
+                        ? 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-400'
+                    }`}
+                  >
+                    <span>No Alt Art</span>
+                  </button>
+
+                  {hasActivePortfolioFilters && (
+                    <button
+                      type="button"
+                      onClick={resetPortfolioFilters}
+                      className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+
+                  {/* Card Sort Selector (defaults to Card # -> Rarity) */}
+                  <select
+                    aria-label="Sort cards in folder"
+                    value={activeCardSortMode}
+                    onChange={(e) =>
+                      handleCardSortChange(e.target.value as PortfolioCardSortMode)
+                    }
+                    className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-sky-500 focus:outline-none cursor-pointer"
+                  >
+                    <option value="number-rarity">Sort: Card # → Rarity</option>
+                    {canManualReorderCards && <option value="manual">Sort: Manual Order</option>}
+                    <option value="value-desc">Sort: Value High → Low</option>
+                    <option value="value-asc">Sort: Value Low → High</option>
+                    <option value="name-asc">Sort: Name A → Z</option>
+                  </select>
 
                   {/* 5 View Modes Switcher */}
                   <div
@@ -3065,7 +4525,7 @@ export function PortfolioView({
                           .filter((f) => f.id !== effectiveFolderId)
                           .map((f) => (
                             <option key={f.id} value={f.id}>
-                              Move to: {f.name}
+                              Move to: {formatFolderPath(folders, f.id)}
                             </option>
                           ))}
                       </select>
@@ -3142,17 +4602,28 @@ export function PortfolioView({
                                 className={`text-xs font-semibold ${
                                   isSoldFolder
                                     ? 'text-emerald-600 dark:text-emerald-400'
+                                    : isStaplesFolder
+                                    ? 'text-indigo-600 dark:text-indigo-400'
                                     : 'text-amber-600 dark:text-amber-400'
                                 }`}
                               >
-                                {isSoldFolder ? 'Sold Cards Stack' : 'Pile of Cards Stack'}
+                                {isSoldFolder
+                                  ? 'Sold Cards Stack'
+                                  : isStaplesFolder
+                                  ? 'Support Staples Template (Not Counted)'
+                                  : 'Pile of Cards Stack'}
                               </div>
                               <div className="font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-white">
-                                {totals.copies} {isSoldFolder ? 'sold' : 'owned'} ·{' '}
-                                {formatIdr(totals.marketIdr)}
+                                {isStaplesFolder
+                                  ? `${totals.templateCopies} staple template · Rp 0 portfolio`
+                                  : `${totals.copies} ${isSoldFolder ? 'sold' : 'owned'} · ${formatIdr(
+                                      totals.marketIdr
+                                    )}`}
                               </div>
                               <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                                JP {formatJpy(totals.totalJpy)} · US {formatUsd(totals.totalUsd)}
+                                {isStaplesFolder
+                                  ? `Ref market value: ${formatIdr(totals.templateReferenceIdr)} (excluded from totals)`
+                                  : `JP ${formatJpy(totals.totalJpy)} · US ${formatUsd(totals.totalUsd)}`}
                               </div>
                             </div>
                           </div>
@@ -3178,67 +4649,105 @@ export function PortfolioView({
                 ) : (
                   /* HOLOLIVE OCG DECK MODE (Collapsible Oshi / Holomem / Support / Cheer Sections) */
                   <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {/* Deck Completeness Readiness Bar */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-3 bg-slate-50 dark:bg-slate-900/50 p-4 font-mono text-xs">
-                      <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
-                        <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
-                          Oshi
-                        </span>
-                        <span
-                          className={`font-bold tabular-nums ${
-                            oshiTotal === 1
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : oshiTotal > 1
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-slate-950 dark:text-white'
-                          }`}
+                    {/* Deck Completeness Readiness Bar + Inspector Trigger */}
+                    <div className="space-y-3 bg-slate-50 dark:bg-slate-900/50 p-4">
+                      <div className="grid grid-cols-2 lg:grid-cols-5 gap-3 font-mono text-xs">
+                        <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
+                          <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
+                            Oshi
+                          </span>
+                          <span
+                            className={`font-bold tabular-nums ${
+                              oshiTotal === 1
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : oshiTotal > 1
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-950 dark:text-white'
+                            }`}
+                          >
+                            {oshiTotal} / 1
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
+                          <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
+                            Main Deck
+                          </span>
+                          <span
+                            className={`font-bold tabular-nums ${
+                              mainDeckTotal === 50
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : mainDeckTotal > 50
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-950 dark:text-white'
+                            }`}
+                          >
+                            {mainDeckTotal} / 50
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
+                          <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
+                            Holomem / Sup.
+                          </span>
+                          <span className="font-bold tabular-nums text-slate-950 dark:text-white">
+                            {holomemTotal} / {supportTotal}
+                          </span>
+                        </div>
+
+                        <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
+                          <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
+                            Cheer Deck
+                          </span>
+                          <span
+                            className={`font-bold tabular-nums ${
+                              cheerTotal === 20
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : cheerTotal > 20
+                                ? 'text-amber-600 dark:text-amber-400'
+                                : 'text-slate-950 dark:text-white'
+                            }`}
+                          >
+                            {cheerTotal} / 20
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => setDeckInspectorOpen(true)}
+                          className="col-span-2 lg:col-span-1 inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 px-3 py-2 font-sans text-xs font-semibold text-white transition-colors cursor-pointer"
                         >
-                          {oshiTotal} / 1
-                        </span>
+                          <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                          <span>Check &amp; Playtest</span>
+                          <Dices className="h-3.5 w-3.5 shrink-0 opacity-85" />
+                        </button>
                       </div>
 
-                      <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
-                        <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
-                          Main Deck
-                        </span>
-                        <span
-                          className={`font-bold tabular-nums ${
-                            mainDeckTotal === 50
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : mainDeckTotal > 50
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-slate-950 dark:text-white'
-                          }`}
-                        >
-                          {mainDeckTotal} / 50
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
-                        <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
-                          Holomem / Sup.
-                        </span>
-                        <span className="font-bold tabular-nums text-slate-950 dark:text-white">
-                          {holomemTotal} / {supportTotal}
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-3 py-2">
-                        <span className="font-sans font-semibold text-slate-600 dark:text-slate-400">
-                          Cheer Deck
-                        </span>
-                        <span
-                          className={`font-bold tabular-nums ${
-                            cheerTotal === 20
-                              ? 'text-emerald-600 dark:text-emerald-400'
-                              : cheerTotal > 20
-                              ? 'text-amber-600 dark:text-amber-400'
-                              : 'text-slate-950 dark:text-white'
-                          }`}
-                        >
-                          {cheerTotal} / 20
-                        </span>
-                      </div>
+                      {gapFulfillableRows.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-sky-500/35 bg-sky-500/10 px-3.5 py-2 text-xs text-sky-900 dark:text-sky-200">
+                          <div className="flex items-center gap-2">
+                            <ArrowRightLeft className="h-3.5 w-3.5 text-sky-600 dark:text-sky-400 shrink-0" />
+                            <span>
+                              <strong className="font-mono">{gapFulfillableRows.length}</strong> wishlisted{' '}
+                              {gapFulfillableRows.length === 1 ? 'card is' : 'cards are'} already owned in other folders (e.g.{' '}
+                              {gapFulfillableRows[0].folderName}).
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setExcludedGapWishIds(new Set());
+                              setConfirmGapMoveOpen(true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-md bg-sky-600 hover:bg-sky-700 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
+                          >
+                            <ArrowRightLeft className="h-3 w-3" />
+                            <span>
+                              Move Available ({gapFulfillableRows.reduce((s, r) => s + r.moveQty, 0)})
+                            </span>
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* 4 Collapsible Deck Sections */}
@@ -3500,6 +5009,207 @@ export function PortfolioView({
           onCreateFolderAndMoveItem(itemId, name, isPile, qty);
         }}
       />
+
+      {/* Smart Staple / Folder Import Preview Modal (Duplicate & Missing Detector) */}
+      <StapleImportModal
+        open={Boolean(stapleImportSourceId && activeFolder)}
+        sourceFolder={
+          stapleImportSourceId
+            ? folders.find((f) => f.id === stapleImportSourceId) || null
+            : null
+        }
+        targetFolder={activeFolder}
+        folders={folders}
+        portfolio={portfolio}
+        variantMap={variantMap}
+        rates={rates}
+        onClose={() => setStapleImportSourceId(null)}
+        onConfirmImport={handleConfirmFolderImport}
+      />
+
+      {/* Deck Legality & Opening Hand Playtest Inspector */}
+      <DeckInspectorModal
+        open={Boolean(deckInspectorOpen && activeFolder && !isPileMode)}
+        folderName={activeFolder?.name || 'Deck'}
+        entries={deckAuditEntries}
+        preferredLang={preferredLang}
+        onClose={() => setDeckInspectorOpen(false)}
+        onSelectCard={onSelectCard}
+      />
+
+      {/* Bulk Move Available Confirmation Modal */}
+      {confirmGapMoveOpen && gapFulfillableRows.length > 0 && (() => {
+        const selectedRows = gapFulfillableRows.filter(
+          (r) => !excludedGapWishIds.has(r.wish.item.id)
+        );
+        const totalMoveCopies = selectedRows.reduce((s, r) => s + r.moveQty, 0);
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/75 backdrop-blur-xs p-0 sm:p-6"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-move-available-title"
+            onClick={() => setConfirmGapMoveOpen(false)}
+          >
+            <div
+              className="flex max-h-[88vh] w-full max-w-2xl flex-col rounded-t-2xl sm:rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] shadow-2xl overflow-hidden"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <ArrowRightLeft className="h-4 w-4 text-sky-500 shrink-0" />
+                    <h2
+                      id="confirm-move-available-title"
+                      className="font-display text-base font-bold text-slate-950 dark:text-white truncate"
+                    >
+                      Confirm Move Available Cards
+                    </h2>
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+                    Review the owned cards that will transfer into{' '}
+                    <strong className="text-slate-800 dark:text-slate-200">
+                      {activeFolder?.name || 'this folder'}
+                    </strong>{' '}
+                    and fulfill matching wishlist needs.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfirmGapMoveOpen(false)}
+                  aria-label="Close confirmation dialog"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 px-5 py-2 text-xs">
+                <span className="font-mono tabular-nums text-slate-600 dark:text-slate-300">
+                  {selectedRows.length} of {gapFulfillableRows.length} card lines selected ·{' '}
+                  <strong>{totalMoveCopies}</strong> copies total
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setExcludedGapWishIds(new Set())}
+                    className="font-semibold text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                  >
+                    Select All
+                  </button>
+                  <span className="text-slate-300 dark:text-slate-700">|</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExcludedGapWishIds(
+                        new Set(gapFulfillableRows.map((r) => r.wish.item.id))
+                      )
+                    }
+                    className="font-semibold text-slate-500 hover:text-slate-800 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    Clear
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800/80 px-5">
+                {gapFulfillableRows.map((entry) => {
+                  const checked = !excludedGapWishIds.has(entry.wish.item.id);
+                  const willFulfillAll = entry.moveQty >= entry.wish.qty;
+                  const destName = entry.wish.folderName || activeFolder?.name || 'Deck';
+                  return (
+                    <label
+                      key={entry.wish.item.id}
+                      className={`flex items-center justify-between gap-3 py-3 text-xs cursor-pointer transition-opacity ${
+                        checked ? 'opacity-100' : 'opacity-45'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            setExcludedGapWishIds((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(entry.wish.item.id)) {
+                                next.delete(entry.wish.item.id);
+                              } else {
+                                next.add(entry.wish.item.id);
+                              }
+                              return next;
+                            });
+                          }}
+                          className="h-4 w-4 rounded border-slate-300 text-sky-600 focus:ring-sky-500 shrink-0 cursor-pointer"
+                        />
+                        <CardImage
+                          variant={entry.wish.variant}
+                          preferredLang={entry.wish.item.edition === 'EN' ? 'en' : preferredLang}
+                          compact
+                          className="h-11 w-8 rounded-xs shrink-0"
+                        />
+                        <div className="min-w-0">
+                          <div className="font-semibold text-slate-950 dark:text-white truncate">
+                            {entry.wish.variant.nameEn}
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                            <span>{entry.wish.variant.cardNumber}</span>
+                            <RarityBadge rarity={entry.wish.variant.rarity} size="xs" />
+                            <EditionBadge edition={entry.wish.item.edition} size="xs" />
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300">
+                            From <span className="font-semibold">{entry.folderName}</span> →{' '}
+                            <span className="font-semibold text-sky-600 dark:text-sky-400">
+                              {destName}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0 font-mono tabular-nums">
+                        <div className="text-xs font-bold text-slate-950 dark:text-white">
+                          Moving ×{entry.moveQty}
+                        </div>
+                        <div
+                          className={`text-[10px] ${
+                            willFulfillAll
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-amber-600 dark:text-amber-400'
+                          }`}
+                        >
+                          {willFulfillAll
+                            ? 'Wishlist fulfilled'
+                            : `${entry.wish.qty - entry.moveQty} still needed`}
+                        </div>
+                      </div>
+                    </label>
+                  );
+                })}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/80 dark:bg-slate-900/60 px-5 py-3.5">
+                <button
+                  type="button"
+                  onClick={() => setConfirmGapMoveOpen(false)}
+                  className="rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-4 py-2 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={totalMoveCopies === 0}
+                  onClick={handleConfirmBulkMoveAvailable}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-white cursor-pointer"
+                >
+                  <ArrowRightLeft className="h-3.5 w-3.5" />
+                  <span>
+                    Confirm Move ({totalMoveCopies} {totalMoveCopies === 1 ? 'copy' : 'copies'})
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

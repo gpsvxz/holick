@@ -189,36 +189,46 @@ service cloud.firestore {
 
     function isValidPortfolioFolder(data, uid, folderId) {
       return data.keys().hasAll(['id', 'ownerId', 'name', 'isPile', 'isDefault', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'ownerId', 'name', 'isPile', 'isDefault', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'id', 'ownerId', 'name', 'isPile', 'isDefault',
+          'parentId', 'sortOrder', 'cardSortMode', 'excludeFromValuation', 'importedFolderIds',
+          'createdAt', 'updatedAt'
+        ])
         && isValidId(data.id) && data.id == folderId
         && isValidId(data.ownerId) && data.ownerId == uid && (data.ownerId == request.auth.uid || isAdmin())
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
         && data.isPile is bool
         && data.isDefault is bool
+        && (!('parentId' in data) || data.parentId == null || (isValidId(data.parentId) && data.parentId != folderId))
+        && (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000))
+        && (!('cardSortMode' in data) || (data.cardSortMode is string && data.cardSortMode.size() >= 6 && data.cardSortMode.size() <= 13))
+        && (!('excludeFromValuation' in data) || data.excludeFromValuation is bool)
+        && (!('importedFolderIds' in data) || (data.importedFolderIds is list && data.importedFolderIds.size() <= 20))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
 
     function isValidPortfolioItem(data, uid, itemId) {
       return data.keys().hasAll([
-          'id', 'ownerId', 'variantId', 'edition', 'condition',
+          'id', 'ownerId', 'variantId', 'edition',
           'quantity', 'buyPriceIdr', 'folderId', 'binder', 'notes',
           'addedAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
           'id', 'ownerId', 'variantId', 'edition', 'condition',
-          'quantity', 'buyPriceIdr', 'folderId', 'binder', 'notes',
+          'quantity', 'buyPriceIdr', 'folderId', 'binder', 'sortOrder', 'notes',
           'addedAt', 'updatedAt'
         ])
         && isValidId(data.id) && data.id == itemId
         && isValidId(data.ownerId) && data.ownerId == uid && (data.ownerId == request.auth.uid || isAdmin())
         && data.variantId is string && data.variantId.size() >= 1 && data.variantId.size() <= 80
         && isValidEdition(data.edition)
-        && isValidCondition(data.condition)
+        && (!('condition' in data) || isValidCondition(data.condition))
         && data.quantity is int && data.quantity >= 1 && data.quantity <= 999
         && (data.buyPriceIdr is int || data.buyPriceIdr is float) && data.buyPriceIdr >= 0 && data.buyPriceIdr <= 10000000000
         && isValidId(data.folderId)
         && data.binder is string && data.binder.size() >= 1 && data.binder.size() <= 60
+        && (!('sortOrder' in data) || (data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 100000))
         && data.notes is string && data.notes.size() <= 300
         && data.addedAt is timestamp
         && data.updatedAt is timestamp;
@@ -664,7 +674,10 @@ service cloud.firestore {
           && incoming().isDefault == existing().isDefault
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
-          && incoming().diff(existing()).affectedKeys().hasOnly(['name', 'isPile', 'updatedAt'])
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'isPile', 'parentId', 'sortOrder', 'cardSortMode',
+            'excludeFromValuation', 'importedFolderIds', 'updatedAt'
+          ])
           && hasUserAccount(uid);
 
         allow delete: if isVerifiedUser()
@@ -704,7 +717,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && incoming().diff(existing()).affectedKeys().hasOnly([
             'edition', 'condition', 'quantity', 'buyPriceIdr',
-            'folderId', 'binder', 'notes', 'updatedAt'
+            'folderId', 'binder', 'sortOrder', 'notes', 'updatedAt'
           ])
           && hasUserAccount(uid)
           && exists(/databases/$(database)/documents/users/$(uid)/folders/$(incoming().folderId));
