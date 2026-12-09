@@ -150,16 +150,14 @@ jobs:
           fi
 
           echo "Creating or updating GitHub Release: $TAG_NAME"
-          cat << EOF > release_notes.md
-🚀 **Holick Android APK release**
-
-### 📦 Installation Instructions:
-1. Download **Holick.apk** below directly to your Android device.
-2. Open the file to install (allow 'Install unknown apps' if prompted).
-
-### 🔑 Signing Certificate SHA-256 Fingerprint:
-\`$APK_SHA256\`
-EOF
+          echo "## 🚀 Holick Android APK release ($TAG_NAME)" > release_notes.md
+          echo "" >> release_notes.md
+          echo "### 📦 Installation Instructions:" >> release_notes.md
+          echo "1. Download **Holick.apk** below directly to your Android device." >> release_notes.md
+          echo "2. Open the file to install (allow 'Install unknown apps' if prompted)." >> release_notes.md
+          echo "" >> release_notes.md
+          echo "### 🔑 Signing Certificate SHA-256 Fingerprint:" >> release_notes.md
+          echo "\`$APK_SHA256\`" >> release_notes.md
 
           gh release create "$TAG_NAME" Holick.apk \
             --title "Holick Android APK ($TAG_NAME)" \
