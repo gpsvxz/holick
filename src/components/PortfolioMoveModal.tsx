@@ -290,7 +290,7 @@ export function PortfolioMoveModal({
                               </span>
                             )}
                             {isSold && (
-                              <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300 shrink-0">
+                              <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300 shrink-0">
                                 Sold
                               </span>
                             )}

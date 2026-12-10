@@ -6,7 +6,6 @@ import {
   onAuthStateChanged,
   signInWithCredential,
   signInWithPopup,
-  signInWithRedirect,
   signOut,
   type User,
 } from 'firebase/auth';
@@ -29,6 +28,7 @@ import {
 } from 'firebase/firestore';
 import {
   ADMIN_BOOTSTRAP_EMAIL,
+  FIREBASE_OAUTH_CLIENT_ID,
   FIREBASE_PROJECT_ID,
   OperationType,
   auth,
@@ -72,6 +72,7 @@ import {
 import { getDescendantFolderIds } from '../utils/folderTree';
 import { isVariantAvailableInEdition } from '../components/CardBadges';
 import {
+  fetchBundledMarketSeed,
   fetchMarketDirectFallback,
   getApiUrl,
   isStaticHost,
@@ -524,7 +525,15 @@ function parseTradeListingDoc(
   };
 }
 
-export function makeWishlistDocId(folderId: string, variantId: string): string {
+export function makeWishlistDocId(
+  folderId: string,
+  variantId: string,
+  edition?: CardEdition
+): string {
+  if (edition) {
+    const prefix = toSafeDocId(`wl_${folderId}__${variantId}`).slice(0, 114);
+    return toSafeDocId(`${prefix}__${edition}`);
+  }
   return toSafeDocId(`wl_${folderId}__${variantId}`);
 }
 
@@ -665,12 +674,16 @@ function ensureFoldersAndMigrate(parsed: Partial<PersistedState>): {
     }
 
     for (const fid of targetFolderIds) {
-      const id = makeWishlistDocId(fid, rawItem.variantId);
-      const existing = wishlistByKey.get(id);
+      const id =
+        typeof rawItem.id === 'string' && rawItem.id
+          ? toSafeDocId(rawItem.id)
+          : makeWishlistDocId(fid, rawItem.variantId, edition);
+      const dedupeKey = `${fid}::${rawItem.variantId}::${edition}`;
+      const existing = wishlistByKey.get(dedupeKey);
       if (existing) {
         existing.quantity = clamp(existing.quantity + qty, 1, 50);
       } else {
-        wishlistByKey.set(id, {
+        wishlistByKey.set(dedupeKey, {
           id,
           variantId: rawItem.variantId,
           folderId: fid,
@@ -1217,8 +1230,8 @@ export function useHoloStore() {
   }, [localState.theme]);
 
   // Fetch live hOCG market prices from Express proxy with instant CacheStorage snapshot hydration
-  // (stale-while-revalidate) and automatic direct GitHub Pages fallback
-  const fetchMarket = useCallback(async (forceRefresh = false) => {
+  // (stale-while-revalidate), bundled APK seed offline fallback, and direct GitHub Pages fallback
+  const fetchMarket = useCallback(async (forceRefresh = false): Promise<MarketResponse | null> => {
     const MARKET_SNAPSHOT_CACHE = 'holotell-market-snapshot-v1';
     const MARKET_SNAPSHOT_KEY = '/api/market-snapshot';
     let hydratedFromCache = false;
@@ -1246,7 +1259,17 @@ export function useHoloStore() {
         }
       }
       if (!hydratedFromCache) {
-        setLoading(true);
+        // If cache is empty (e.g. after Clear Storage), immediately try APK bundled seed while network sync runs
+        const seed = await fetchBundledMarketSeed();
+        if (seed && seed.variants.length > 0) {
+          setMarketVariants(seed.variants);
+          setMarketProducts(seed.products || []);
+          setStats(seed.stats || null);
+          setLoading(false);
+          hydratedFromCache = true;
+        } else {
+          setLoading(true);
+        }
       }
     }
     setError(null);
@@ -1276,7 +1299,20 @@ export function useHoloStore() {
       }
 
       if (!data) {
-        data = await fetchMarketDirectFallback();
+        try {
+          data = await fetchMarketDirectFallback(forceRefresh);
+        } catch (directErr) {
+          if (!hydratedFromCache) {
+            const seed = await fetchBundledMarketSeed();
+            if (seed && seed.variants.length > 0) {
+              data = seed;
+            } else {
+              throw directErr;
+            }
+          } else {
+            throw directErr;
+          }
+        }
       }
 
       setMarketVariants(data.variants || []);
@@ -1298,10 +1334,12 @@ export function useHoloStore() {
           // Non-fatal if storage quota is full
         }
       }
+      return data;
     } catch (err) {
       if (!hydratedFromCache) {
         setError(err instanceof Error ? err.message : 'Failed to load Hololive OCG market data.');
       }
+      return null;
     } finally {
       setLoading(false);
       setRefreshing(false);
@@ -2905,7 +2943,7 @@ export function useHoloStore() {
         try {
           const { GoogleAuth } = await import('@codetrix-studio/capacitor-google-auth');
           GoogleAuth.initialize({
-            clientId: '626720783867-ul66eksotngpkb0ofmp79nuc31g3s14r.apps.googleusercontent.com',
+            ...(FIREBASE_OAUTH_CLIENT_ID ? { clientId: FIREBASE_OAUTH_CLIENT_ID } : {}),
             scopes: ['profile', 'email'],
             grantOfflineAccess: true,
           });
@@ -2958,18 +2996,8 @@ export function useHoloStore() {
         rawMsg.includes('popup-blocked') ||
         rawMsg.includes('operation-not-supported')
       ) {
-        // In mobile storage-partitioned browsers, signInWithRedirect is broken (missing initial state).
-        // Try Google Identity Services prompt if available, or ask user to allow popups.
-        if (typeof window !== 'undefined' && (window as any).google?.accounts?.id) {
-          try {
-            (window as any).google.accounts.id.prompt();
-            return;
-          } catch {
-            // Ignore GSI prompt failure
-          }
-        }
         setAuthError(
-          'Google Sign-In popup was blocked by your browser. Please allow popups for this site or use the in-app Google Sign-In button.'
+          'Google Sign-In popup was blocked by your browser. Please allow popups for this site and try again.'
         );
       } else {
         setAuthError(rawMsg);
@@ -3182,7 +3210,7 @@ export function useHoloStore() {
           quantity: clamp(Math.round(Number(data.quantity) || 1), 1, 50),
         };
         existingWishlistById.set(d.id, entry);
-        const key = `${String(data.folderId || DEFAULT_FOLDER_ID)}|${String(data.variantId || '')}`;
+        const key = `${String(data.folderId || DEFAULT_FOLDER_ID)}|${String(data.variantId || '')}|${sanitizeEdition(data.edition)}`;
         existingWishlistByKey.set(key, entry);
       }
 
@@ -3300,7 +3328,7 @@ export function useHoloStore() {
             ? clamp(Math.round(w.targetPriceIdr), 0, 10000000000)
             : null;
         const notes = sanitizeStr(w.notes || '', 300);
-        const key = `${fid}|${variantId}`;
+        const key = `${fid}|${variantId}|${edition}`;
         const prev = aggregatedWishlist.get(key);
         if (prev) {
           prev.quantity = clamp(prev.quantity + qty, 1, 50);
@@ -3317,7 +3345,7 @@ export function useHoloStore() {
       }
 
       for (const [key, entry] of aggregatedWishlist.entries()) {
-        const wid = makeWishlistDocId(entry.folderId, entry.variantId);
+        const wid = makeWishlistDocId(entry.folderId, entry.variantId, entry.edition);
         const existingW = existingWishlistByKey.get(key) || existingWishlistById.get(wid);
         if (existingW) {
           itemBatch.update(doc(db, 'users', activeUid, 'wishlist', existingW.id), {
@@ -3536,9 +3564,13 @@ export function useHoloStore() {
   }, [folders]);
 
   const ownedCountsByVariant = useMemo(() => {
+    const excludedFolderIds = new Set<string>([SOLD_FOLDER_ID, STAPLES_FOLDER_ID]);
+    for (const f of folders) {
+      if (f.excludeFromValuation) excludedFolderIds.add(f.id);
+    }
     const map = new Map<string, { total: number; jp: number; en: number }>();
     for (const item of portfolio) {
-      if (item.folderId === SOLD_FOLDER_ID || item.folderId === STAPLES_FOLDER_ID) continue;
+      if (excludedFolderIds.has(item.folderId)) continue;
       const qty = Math.max(0, Math.round(item.quantity || 0));
       if (qty <= 0) continue;
       const cur = map.get(item.variantId) || { total: 0, jp: 0, en: 0 };
@@ -3551,7 +3583,7 @@ export function useHoloStore() {
       map.set(item.variantId, cur);
     }
     return map;
-  }, [portfolio]);
+  }, [portfolio, folders]);
 
   const wishlistCountsByVariant = useMemo(() => {
     const map = new Map<string, { total: number; jp: number; en: number }>();
@@ -3934,11 +3966,11 @@ export function useHoloStore() {
         const fallbackWishByVariant = new Map(
           wishlist
             .filter((w) => w.folderId === fallbackCardFolderId)
-            .map((w) => [w.variantId, w])
+            .map((w) => [`${w.variantId}|${w.edition}`, w])
         );
         for (const w of wishlist) {
           if (w.folderId !== folderId) continue;
-          const existingInFallback = fallbackWishByVariant.get(w.variantId);
+          const existingInFallback = fallbackWishByVariant.get(`${w.variantId}|${w.edition}`);
           if (existingInFallback) {
             const mergedQty = clamp((existingInFallback.quantity || 1) + (w.quantity || 1), 1, 50);
             existingInFallback.quantity = mergedQty;
@@ -3948,7 +3980,7 @@ export function useHoloStore() {
             });
             batch.delete(doc(db, 'users', activeUid, 'wishlist', w.id));
           } else {
-            const movedId = makeWishlistDocId(fallbackCardFolderId, w.variantId);
+            const movedId = makeWishlistDocId(fallbackCardFolderId, w.variantId, w.edition);
             batch.set(doc(db, 'users', activeUid, 'wishlist', movedId), {
               id: movedId,
               ownerId: activeUid,
@@ -3989,7 +4021,10 @@ export function useHoloStore() {
         }
         for (const w of movedToFallback) {
           const existingIdx = nextWishlist.findIndex(
-            (x) => x.folderId === fallbackCardFolderId && x.variantId === w.variantId
+            (x) =>
+              x.folderId === fallbackCardFolderId &&
+              x.variantId === w.variantId &&
+              x.edition === w.edition
           );
           if (existingIdx >= 0) {
             nextWishlist[existingIdx] = {
@@ -4003,7 +4038,7 @@ export function useHoloStore() {
           } else {
             nextWishlist.push({
               ...w,
-              id: makeWishlistDocId(fallbackCardFolderId, w.variantId),
+              id: makeWishlistDocId(fallbackCardFolderId, w.variantId, w.edition),
               folderId: fallbackCardFolderId,
             });
           }
@@ -4314,12 +4349,27 @@ export function useHoloStore() {
     [activeUid]
   );
 
-  // Market inline quantity editor: sets total owned copies for a card variant cleanly
+  // Market inline quantity editor: sets owned copies (total or scoped to a single edition) cleanly
+  // Excludes Sold, Support Staples, and Proxy folders so proxy/template copies are never counted as owned
   const setCardPortfolioQuantity = useCallback(
-    (variant: CardVariant, nextQuantity: number, preferredEdition?: CardEdition) => {
+    (
+      variant: CardVariant,
+      nextQuantity: number,
+      preferredEdition?: CardEdition,
+      editionScoped = false
+    ) => {
+      const excludedFolderIds = new Set<string>([SOLD_FOLDER_ID, STAPLES_FOLDER_ID]);
+      for (const f of folders) {
+        if (f.excludeFromValuation) excludedFolderIds.add(f.id);
+      }
       const target = clamp(Math.floor(Number.isFinite(nextQuantity) ? nextQuantity : 0), 0, 999);
       const matching = portfolio
-        .filter((item) => item.variantId === variant.id)
+        .filter(
+          (item) =>
+            !excludedFolderIds.has(item.folderId) &&
+            item.variantId === variant.id &&
+            (!editionScoped || !preferredEdition || item.edition === preferredEdition)
+        )
         .sort((a, b) => {
           const aUnf = a.folderId === DEFAULT_FOLDER_ID ? 0 : 1;
           const bUnf = b.folderId === DEFAULT_FOLDER_ID ? 0 : 1;
@@ -4381,6 +4431,7 @@ export function useHoloStore() {
     },
     [
       portfolio,
+      folders,
       localState.preferredLang,
       localState.rates,
       addToPortfolio,
@@ -5174,7 +5225,10 @@ export function useHoloStore() {
         ? folderId
         : DEFAULT_FOLDER_ID;
       const existing = wishlist.find(
-        (w) => w.variantId === variantId && w.folderId === targetFolderId
+        (w) =>
+          w.variantId === variantId &&
+          w.folderId === targetFolderId &&
+          w.edition === edition
       );
       if (!existing) {
         const matchedVariant = variantMap.get(variantId);
@@ -5185,7 +5239,7 @@ export function useHoloStore() {
       const safeQty = clamp(Math.round(quantity || 1), 1, 50);
 
       if (activeUid) {
-        const wid = existing?.id || makeWishlistDocId(targetFolderId, variantId);
+        const wid = existing?.id || makeWishlistDocId(targetFolderId, variantId, edition);
         const path = `users/${activeUid}/wishlist/${wid}`;
         if (existing) {
           deleteDoc(doc(db, 'users', activeUid, 'wishlist', wid)).catch((err) =>
@@ -5211,18 +5265,26 @@ export function useHoloStore() {
 
       setLocalState((prev) => {
         const exists = prev.wishlist.some(
-          (w) => w.variantId === variantId && w.folderId === targetFolderId
+          (w) =>
+            w.variantId === variantId &&
+            w.folderId === targetFolderId &&
+            w.edition === edition
         );
         if (exists) {
           return {
             ...prev,
             wishlist: prev.wishlist.filter(
-              (w) => !(w.variantId === variantId && w.folderId === targetFolderId)
+              (w) =>
+                !(
+                  w.variantId === variantId &&
+                  w.folderId === targetFolderId &&
+                  w.edition === edition
+                )
             ),
           };
         }
         const item: WishlistItem = {
-          id: makeWishlistDocId(targetFolderId, variantId),
+          id: makeWishlistDocId(targetFolderId, variantId, edition),
           variantId,
           folderId: targetFolderId,
           edition,
@@ -5336,10 +5398,10 @@ export function useHoloStore() {
         };
 
         const existingByKey = new Map(
-          wishlist.map((w) => [`${w.folderId}::${w.variantId}`, { ...w }])
+          wishlist.map((w) => [`${w.folderId}::${w.variantId}::${w.edition}`, { ...w }])
         );
 
-        // Pre-aggregate entries by (folderId, variantId) so each doc is written at most once per batch
+        // Pre-aggregate entries by (folderId, variantId, edition) so each doc is written at most once per batch
         const groupedEntries = new Map<
           string,
           {
@@ -5365,7 +5427,8 @@ export function useHoloStore() {
             workingFolders,
             writeSubfolderDoc
           );
-          const key = `${resolvedFolderId}::${cleanVariantId}`;
+          const cleanEdition = sanitizeEdition(entry.edition);
+          const key = `${resolvedFolderId}::${cleanVariantId}::${cleanEdition}`;
           const addQty = clamp(Math.round(entry.quantity || 1), 1, 50);
           const prev = groupedEntries.get(key);
           if (prev) {
@@ -5374,7 +5437,7 @@ export function useHoloStore() {
             groupedEntries.set(key, {
               folderId: resolvedFolderId,
               variantId: cleanVariantId,
-              edition: sanitizeEdition(entry.edition),
+              edition: cleanEdition,
               addQty,
               targetPriceIdr:
                 typeof entry.targetPriceIdr === 'number' && Number.isFinite(entry.targetPriceIdr)
@@ -5386,7 +5449,7 @@ export function useHoloStore() {
 
         for (const [key, entry] of groupedEntries.entries()) {
           const existing = existingByKey.get(key);
-          const wid = existing?.id || makeWishlistDocId(entry.folderId, entry.variantId);
+          const wid = existing?.id || makeWishlistDocId(entry.folderId, entry.variantId, entry.edition);
 
           if (existing) {
             const nextQty = clamp((existing.quantity || 1) + entry.addQty, 1, 50);
@@ -5444,7 +5507,10 @@ export function useHoloStore() {
             nextFolders
           );
           const idx = nextWishlist.findIndex(
-            (w) => w.variantId === entry.variantId && w.folderId === resolvedFolderId
+            (w) =>
+              w.variantId === entry.variantId &&
+              w.folderId === resolvedFolderId &&
+              w.edition === entry.edition
           );
           if (idx >= 0) {
             const cur = nextWishlist[idx];
@@ -5454,7 +5520,7 @@ export function useHoloStore() {
             };
           } else {
             nextWishlist.unshift({
-              id: makeWishlistDocId(resolvedFolderId, entry.variantId),
+              id: makeWishlistDocId(resolvedFolderId, entry.variantId, entry.edition),
               variantId: entry.variantId,
               folderId: resolvedFolderId,
               edition: entry.edition,
@@ -5478,7 +5544,10 @@ export function useHoloStore() {
       if (!source || source.folderId === targetFolderId) return;
 
       const existingTarget = wishlist.find(
-        (w) => w.folderId === targetFolderId && w.variantId === source.variantId
+        (w) =>
+          w.folderId === targetFolderId &&
+          w.variantId === source.variantId &&
+          w.edition === source.edition
       );
 
       if (activeUid) {
@@ -5491,7 +5560,7 @@ export function useHoloStore() {
           });
           batch.delete(doc(db, 'users', activeUid, 'wishlist', source.id));
         } else {
-          const nextId = makeWishlistDocId(targetFolderId, source.variantId);
+          const nextId = makeWishlistDocId(targetFolderId, source.variantId, source.edition);
           batch.set(doc(db, 'users', activeUid, 'wishlist', nextId), {
             id: nextId,
             ownerId: activeUid,
@@ -5518,7 +5587,10 @@ export function useHoloStore() {
       setLocalState((prev) => {
         const withoutSource = prev.wishlist.filter((w) => w.id !== wishlistId);
         const targetIdx = withoutSource.findIndex(
-          (w) => w.folderId === targetFolderId && w.variantId === source.variantId
+          (w) =>
+            w.folderId === targetFolderId &&
+            w.variantId === source.variantId &&
+            w.edition === source.edition
         );
         if (targetIdx >= 0) {
           withoutSource[targetIdx] = {
@@ -5532,7 +5604,7 @@ export function useHoloStore() {
         } else {
           withoutSource.unshift({
             ...source,
-            id: makeWishlistDocId(targetFolderId, source.variantId),
+            id: makeWishlistDocId(targetFolderId, source.variantId, source.edition),
             folderId: targetFolderId,
           });
         }
@@ -5672,6 +5744,10 @@ export function useHoloStore() {
       if (!existing) return;
 
       if (activeUid) {
+        const pending = pendingWishlistWritesRef.current.get(existing.id);
+        if (pending?.timer) clearTimeout(pending.timer);
+        pendingWishlistWritesRef.current.delete(existing.id);
+        setCloudWishlist((prev) => (prev ? prev.filter((item) => item.id !== existing.id) : prev));
         const path = `users/${activeUid}/wishlist/${existing.id}`;
         deleteDoc(doc(db, 'users', activeUid, 'wishlist', existing.id)).catch((err) =>
           handleFirestoreError(err, OperationType.DELETE, path)
@@ -5685,6 +5761,147 @@ export function useHoloStore() {
       }));
     },
     [activeUid, wishlist]
+  );
+
+  // Market inline quantity editor: sets wishlisted copies (total or scoped to a single edition) cleanly
+  const setCardWishlistQuantity = useCallback(
+    (
+      variant: CardVariant,
+      nextQuantity: number,
+      preferredEdition?: CardEdition,
+      editionScoped = false
+    ) => {
+      const target = clamp(Math.floor(Number.isFinite(nextQuantity) ? nextQuantity : 0), 0, 50);
+      const matching = wishlist
+        .filter(
+          (w) =>
+            w.variantId === variant.id &&
+            (!editionScoped || !preferredEdition || w.edition === preferredEdition)
+        )
+        .sort((a, b) => {
+          const aUnf = a.folderId === DEFAULT_FOLDER_ID ? 0 : 1;
+          const bUnf = b.folderId === DEFAULT_FOLDER_ID ? 0 : 1;
+          return aUnf - bUnf;
+        });
+
+      const currentTotal = matching.reduce((sum, w) => sum + Math.max(1, w.quantity || 1), 0);
+      if (target === currentTotal) return;
+
+      if (target === 0) {
+        for (const w of matching) {
+          removeWishlistItem(w.id);
+        }
+        return;
+      }
+
+      if (matching.length === 0) {
+        const ed: CardEdition =
+          preferredEdition ?? (localState.preferredLang === 'en' ? 'EN' : 'JP');
+        if (!isVariantAvailableInEdition(variant, ed)) {
+          return;
+        }
+        const wid = makeWishlistDocId(DEFAULT_FOLDER_ID, variant.id, ed);
+        if (activeUid) {
+          const batch = writeBatch(db);
+          if (!folders.some((f) => f.id === DEFAULT_FOLDER_ID)) {
+            const defFolder = createDefaultFolder();
+            batch.set(doc(db, 'users', activeUid, 'folders', defFolder.id), {
+              id: defFolder.id,
+              ownerId: activeUid,
+              name: defFolder.name,
+              isPile: defFolder.isPile,
+              isDefault: defFolder.isDefault,
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+          batch.set(doc(db, 'users', activeUid, 'wishlist', wid), {
+            id: wid,
+            ownerId: activeUid,
+            variantId: sanitizeStr(variant.id, 80),
+            folderId: DEFAULT_FOLDER_ID,
+            edition: ed,
+            quantity: target,
+            targetPriceIdr: null,
+            notes: '',
+            addedAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+          // Optimistically add so rapid + taps increment cleanly before snapshot round-trip
+          setCloudWishlist((prev) => {
+            const nextItem: WishlistItem = {
+              id: wid,
+              variantId: variant.id,
+              folderId: DEFAULT_FOLDER_ID,
+              edition: ed,
+              quantity: target,
+              targetPriceIdr: null,
+              addedAt: new Date().toISOString(),
+              notes: '',
+            };
+            if (!prev) return [nextItem];
+            if (prev.some((w) => w.id === wid)) {
+              return prev.map((w) => (w.id === wid ? { ...w, quantity: target } : w));
+            }
+            return [nextItem, ...prev];
+          });
+          batch
+            .commit()
+            .catch((err) => handleFirestoreError(err, OperationType.WRITE, `users/${activeUid}/wishlist/${wid}`));
+          return;
+        }
+
+        setLocalState((prev) => {
+          const existingIdx = prev.wishlist.findIndex((w) => w.id === wid);
+          if (existingIdx >= 0) {
+            const next = [...prev.wishlist];
+            next[existingIdx] = { ...next[existingIdx], quantity: target };
+            return { ...prev, wishlist: next };
+          }
+          const created: WishlistItem = {
+            id: wid,
+            variantId: variant.id,
+            folderId: DEFAULT_FOLDER_ID,
+            edition: ed,
+            quantity: target,
+            targetPriceIdr: null,
+            addedAt: new Date().toISOString(),
+          };
+          return { ...prev, wishlist: [created, ...prev.wishlist] };
+        });
+        return;
+      }
+
+      if (target > currentTotal) {
+        const delta = target - currentTotal;
+        const primary = matching[0];
+        updateWishlistItem(primary.id, {
+          quantity: clamp((primary.quantity || 1) + delta, 1, 50),
+        });
+        return;
+      }
+
+      let toRemove = currentTotal - target;
+      for (const w of matching) {
+        if (toRemove <= 0) break;
+        const curQty = Math.max(1, w.quantity || 1);
+        if (curQty <= toRemove) {
+          toRemove -= curQty;
+          removeWishlistItem(w.id);
+        } else {
+          updateWishlistItem(w.id, { quantity: curQty - toRemove });
+          toRemove = 0;
+        }
+      }
+    },
+    [
+      activeUid,
+      folders,
+      wishlist,
+      localState.preferredLang,
+      updateWishlistItem,
+      removeWishlistItem,
+    ]
   );
 
   // Move `count` copies from a specific folder's Wishlist entry into that folder's owned Portfolio
@@ -8268,6 +8485,7 @@ export function useHoloStore() {
     upsertWishlistCards,
     updateWishlistItem,
     removeWishlistItem,
+    setCardWishlistQuantity,
     moveWishlistItemToFolder,
     duplicateWishlistItemToFolder,
     acquireWishlistCopies,

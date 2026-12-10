@@ -123,11 +123,19 @@ function buildSkills(card: RawCard): CardSkill[] {
   return result;
 }
 
-async function fetchJsonDirect<T>(url: string, timeoutMs = 25000): Promise<T> {
+async function fetchJsonDirect<T>(
+  url: string,
+  timeoutMs = 25000,
+  cacheMode: RequestCache = 'default'
+): Promise<T> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const resp = await fetch(url, { signal: controller.signal, mode: 'cors' });
+    const resp = await fetch(url, {
+      signal: controller.signal,
+      mode: 'cors',
+      cache: cacheMode,
+    });
     if (!resp.ok) {
       throw new Error(`HTTP ${resp.status}`);
     }
@@ -138,14 +146,41 @@ async function fetchJsonDirect<T>(url: string, timeoutMs = 25000): Promise<T> {
 }
 
 /**
+ * Reads the pre-packaged offline market catalog bundled inside the APK (if present),
+ * so freshly installed or cleared-storage APKs can still load cards and prices offline.
+ */
+export async function fetchBundledMarketSeed(): Promise<MarketResponse | null> {
+  if (typeof window === 'undefined') return null;
+  try {
+    const base = import.meta.env.BASE_URL || '/';
+    const url = `${base.endsWith('/') ? base : `${base}/`}bundled-cards/market-seed.json`;
+    const resp = await fetch(url, { cache: 'no-store' });
+    if (!resp.ok) return null;
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (!ct.includes('json') && !ct.includes('octet-stream') && ct !== '') {
+      // Allow empty content-type from Capacitor asset loader, reject HTML SPA fallbacks
+      if (ct.includes('text/html')) return null;
+    }
+    const parsed = (await resp.json()) as MarketResponse;
+    if (Array.isArray(parsed?.variants) && parsed.variants.length > 0) {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Direct client-side fallback when /api/market is temporarily unreachable.
  * Fetches the public CORS-enabled JSON feeds directly from GitHub Pages.
  */
-export async function fetchMarketDirectFallback(): Promise<MarketResponse> {
+export async function fetchMarketDirectFallback(forceRefresh = false): Promise<MarketResponse> {
+  const cacheMode: RequestCache = forceRefresh ? 'no-store' : 'default';
   const [rawCards, rawProducts, rawPrices] = await Promise.all([
-    fetchJsonDirect<Record<string, RawCard>>(`${ASSETS_BASE}/hocg_cards.json`),
-    fetchJsonDirect<Record<string, RawProduct>>(`${ASSETS_BASE}/hocg_products.json`),
-    fetchJsonDirect<Record<string, RawPriceEntry>>(`${PRICES_BASE}/hocg_prices.json`),
+    fetchJsonDirect<Record<string, RawCard>>(`${ASSETS_BASE}/hocg_cards.json`, 25000, cacheMode),
+    fetchJsonDirect<Record<string, RawProduct>>(`${ASSETS_BASE}/hocg_products.json`, 25000, cacheMode),
+    fetchJsonDirect<Record<string, RawPriceEntry>>(`${PRICES_BASE}/hocg_prices.json`, 25000, cacheMode),
   ]);
 
   const products: ProductInfo[] = Object.entries(rawProducts)

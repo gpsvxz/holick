@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
+  BookOpen,
+  Check,
+  ChevronLeft,
+  ChevronRight,
   CopyPlus,
   Folder,
+  Grid3x3,
   Heart,
   Layers,
+  LayoutGrid,
+  List,
   Minus,
   Plus,
+  RotateCcw,
   Search,
+  Table2,
   Tag,
   Trash2,
   X,
@@ -15,11 +24,13 @@ import {
 import {
   DEFAULT_FOLDER_ID,
   SOLD_FOLDER_ID,
+  STAPLES_FOLDER_ID,
   type CardCategory,
   type CardEdition,
   type CardVariant,
   type ExchangeRates,
   type PortfolioFolder,
+  type PortfolioViewMode,
   type WishlistItem,
 } from '../types';
 import {
@@ -30,8 +41,15 @@ import {
   formatUsd,
 } from '../utils/pricing';
 import { formatFolderPath } from '../utils/folderTree';
+import {
+  matchesHolomemBloomFilter,
+  matchesSupportSubtypeFilter,
+  type HolomemBloomFilter,
+  type SupportSubtypeFilter,
+} from '../utils/cardFilters';
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
+import { FOLDER_TOOLTIPS, HelpTooltip } from './HelpTooltip';
 import { NumericInput } from './NumericInput';
 
 interface WishlistViewProps {
@@ -66,6 +84,41 @@ interface WishlistViewProps {
   onOpenMarket: () => void;
 }
 
+type WishlistSortMode = 'number-rarity' | 'value-desc' | 'value-asc' | 'name-asc';
+
+const WISHLIST_VIEW_MODE_KEY = 'holotell_wishlist_view_mode_v1';
+const BINDER_PAGE_SIZE = 9;
+
+const VIEW_MODES: Array<{
+  id: PortfolioViewMode;
+  label: string;
+  icon: typeof LayoutGrid;
+}> = [
+  { id: 'grid', label: 'Grid', icon: LayoutGrid },
+  { id: 'binder', label: 'Binder', icon: BookOpen },
+  { id: 'compact', label: 'Compact', icon: Grid3x3 },
+  { id: 'list', label: 'List', icon: List },
+  { id: 'table', label: 'Table', icon: Table2 },
+];
+
+function readSavedWishlistViewMode(): PortfolioViewMode {
+  try {
+    const saved = window.localStorage.getItem(WISHLIST_VIEW_MODE_KEY);
+    if (
+      saved === 'grid' ||
+      saved === 'binder' ||
+      saved === 'compact' ||
+      saved === 'list' ||
+      saved === 'table'
+    ) {
+      return saved;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  return 'table';
+}
+
 export function WishlistView({
   wishlist,
   folders,
@@ -83,12 +136,30 @@ export function WishlistView({
   onOpenMarket,
 }: WishlistViewProps) {
   const [selectedFolderId, setSelectedFolderId] = useState<'all' | string>('all');
+  const [search, setSearch] = useState('');
+  const [editionFilter, setEditionFilter] = useState<'all' | 'JP' | 'EN'>('all');
+  const [cardTypeFilter, setCardTypeFilter] = useState<'all' | CardCategory>('all');
+  const [holomemBloomFilter, setHolomemBloomFilter] = useState<HolomemBloomFilter>('all');
+  const [supportSubtypeFilter, setSupportSubtypeFilter] = useState<SupportSubtypeFilter>('all');
+  const [noAltArtOnly, setNoAltArtOnly] = useState(false);
+  const [sortMode, setSortMode] = useState<WishlistSortMode>('number-rarity');
+  const [viewMode, setViewMode] = useState<PortfolioViewMode>(() => readSavedWishlistViewMode());
+  const [binderPage, setBinderPage] = useState(0);
+
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchQuery, setBatchQuery] = useState('');
   const [batchCat, setBatchCat] = useState<'all' | CardCategory>('all');
   const [batchEdition, setBatchEdition] = useState<CardEdition>('JP');
   const [batchFolderId, setBatchFolderId] = useState<string>(DEFAULT_FOLDER_ID);
   const [batchQueue, setBatchQueue] = useState<Array<{ variantId: string; quantity: number }>>([]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(WISHLIST_VIEW_MODE_KEY, viewMode);
+    } catch {
+      // Ignore storage access errors
+    }
+  }, [viewMode]);
 
   // Keep batch target folder synced when user picks a specific folder tab
   useEffect(() => {
@@ -99,11 +170,43 @@ export function WishlistView({
     }
   }, [selectedFolderId, folders, batchFolderId]);
 
+  useEffect(() => {
+    setBinderPage(0);
+  }, [
+    selectedFolderId,
+    search,
+    editionFilter,
+    cardTypeFilter,
+    holomemBloomFilter,
+    supportSubtypeFilter,
+    noAltArtOnly,
+    sortMode,
+    viewMode,
+  ]);
+
   const folderMap = useMemo(() => {
     const map = new Map<string, PortfolioFolder>();
     for (const f of folders) map.set(f.id, f);
     return map;
   }, [folders]);
+
+  const hasActiveFilters = Boolean(
+    search.trim() ||
+      editionFilter !== 'all' ||
+      cardTypeFilter !== 'all' ||
+      holomemBloomFilter !== 'all' ||
+      supportSubtypeFilter !== 'all' ||
+      noAltArtOnly
+  );
+
+  const resetFilters = () => {
+    setSearch('');
+    setEditionFilter('all');
+    setCardTypeFilter('all');
+    setHolomemBloomFilter('all');
+    setSupportSubtypeFilter('all');
+    setNoAltArtOnly(false);
+  };
 
   // Per-folder wishlist copy counts for the folder filter tabs
   const folderCounts = useMemo(() => {
@@ -125,20 +228,53 @@ export function WishlistView({
     return counts;
   }, [folders, wishlist, variantMap, rates]);
 
+  // Scoped entries before UI filters (used to distinguish empty folder vs empty filter result)
+  const scopedEntryCount = useMemo(() => {
+    return wishlist.filter((item) => {
+      if (selectedFolderId === 'all') return true;
+      const effectiveFid = folderMap.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
+      return effectiveFid === selectedFolderId;
+    }).length;
+  }, [wishlist, selectedFolderId, folderMap]);
+
   const rows = useMemo(() => {
-    return wishlist
+    const q = search.trim().toLowerCase();
+    const list = wishlist
       .filter((item) => {
-        if (selectedFolderId === 'all') return true;
-        const effectiveFid = folderMap.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
-        return effectiveFid === selectedFolderId;
+        if (selectedFolderId !== 'all') {
+          const effectiveFid = folderMap.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
+          if (effectiveFid !== selectedFolderId) return false;
+        }
+        if (editionFilter !== 'all' && item.edition !== editionFilter) return false;
+        return true;
       })
       .map((item) => {
         const variant = variantMap.get(item.variantId);
         if (!variant) return null;
+        if (cardTypeFilter !== 'all' && variant.cardType !== cardTypeFilter) return null;
+        if (
+          cardTypeFilter === 'holomem' &&
+          !matchesHolomemBloomFilter(variant, holomemBloomFilter)
+        ) {
+          return null;
+        }
+        if (
+          cardTypeFilter === 'support' &&
+          !matchesSupportSubtypeFilter(variant, supportSubtypeFilter)
+        ) {
+          return null;
+        }
+        if (noAltArtOnly && variant.artIndex !== 0) return null;
+        if (q) {
+          const hay =
+            `${variant.nameEn} ${variant.nameJp} ${variant.cardNumber} ${variant.rarity} ${variant.setCode} ${variant.colors.join(' ')}`.toLowerCase();
+          if (!hay.includes(q)) return null;
+        }
         const effectiveFolderId = folderMap.has(item.folderId)
           ? item.folderId
           : DEFAULT_FOLDER_ID;
         const folder = folderMap.get(effectiveFolderId) || null;
+        const folderPath = formatFolderPath(folders, effectiveFolderId);
         const prices = computeVariantPrices(variant, rates, item.edition);
         const unitMarketIdr = prices.primaryIdr ?? 0;
         const qty = Math.max(1, item.quantity || 1);
@@ -151,6 +287,7 @@ export function WishlistView({
           item,
           effectiveFolderId,
           folder,
+          folderPath,
           variant,
           prices,
           unitMarketIdr,
@@ -161,9 +298,47 @@ export function WishlistView({
           gapIdr,
         };
       })
-      .filter((x): x is NonNullable<typeof x> => x !== null)
-      .sort((a, b) => compareCardsByNumberThenRarity(a.variant, b.variant));
-  }, [wishlist, selectedFolderId, folderMap, variantMap, rates]);
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+
+    list.sort((a, b) => {
+      switch (sortMode) {
+        case 'value-desc':
+          return (
+            b.totalMarketIdr - a.totalMarketIdr ||
+            compareCardsByNumberThenRarity(a.variant, b.variant)
+          );
+        case 'value-asc':
+          return (
+            a.totalMarketIdr - b.totalMarketIdr ||
+            compareCardsByNumberThenRarity(a.variant, b.variant)
+          );
+        case 'name-asc':
+          return (
+            a.variant.nameEn.localeCompare(b.variant.nameEn) ||
+            compareCardsByNumberThenRarity(a.variant, b.variant)
+          );
+        case 'number-rarity':
+        default:
+          return compareCardsByNumberThenRarity(a.variant, b.variant);
+      }
+    });
+
+    return list;
+  }, [
+    wishlist,
+    selectedFolderId,
+    folderMap,
+    folders,
+    variantMap,
+    rates,
+    search,
+    editionFilter,
+    cardTypeFilter,
+    holomemBloomFilter,
+    supportSubtypeFilter,
+    noAltArtOnly,
+    sortMode,
+  ]);
 
   const summary = useMemo(() => {
     let totalMarketIdr = 0;
@@ -182,6 +357,13 @@ export function WishlistView({
   const totalAllCopies = useMemo(
     () => wishlist.reduce((sum, w) => sum + Math.max(1, w.quantity || 1), 0),
     [wishlist]
+  );
+
+  const totalBinderPages = Math.max(1, Math.ceil(rows.length / BINDER_PAGE_SIZE));
+  const safeBinderPage = Math.min(binderPage, totalBinderPages - 1);
+  const currentBinderSlice = rows.slice(
+    safeBinderPage * BINDER_PAGE_SIZE,
+    (safeBinderPage + 1) * BINDER_PAGE_SIZE
   );
 
   const batchResults = useMemo(() => {
@@ -238,6 +420,599 @@ export function WishlistView({
   const activeFolderObj =
     selectedFolderId !== 'all' ? folderMap.get(selectedFolderId) || null : null;
 
+  const renderGridCards = (compactDensity = false) => (
+    <div
+      className={
+        compactDensity
+          ? 'grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-2.5 p-4 sm:p-5'
+          : 'grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 xl:grid-cols-5 gap-4 p-4 sm:p-5'
+      }
+    >
+      {rows.map((r) => (
+        <div
+          key={r.item.id}
+          className="group relative flex flex-col rounded-xl border border-rose-500/35 bg-rose-500/[0.03] dark:bg-rose-500/[0.06] overflow-hidden transition-colors hover:border-rose-500/70"
+        >
+          <button
+            type="button"
+            onClick={() => onSelectCard(r.variant)}
+            className="relative aspect-[5/7] w-full overflow-hidden bg-slate-100 dark:bg-slate-950 cursor-pointer"
+          >
+            <CardImage
+              variant={r.variant}
+              preferredLang={r.item.edition === 'EN' ? 'en' : 'jp'}
+              compact={compactDensity}
+              className="h-full w-full transition-transform duration-200 group-hover:scale-[1.03]"
+            />
+            <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-rose-600/90 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white tabular-nums">
+              <Heart className="h-2.5 w-2.5 fill-current" />
+              ×{r.qty}
+            </span>
+            <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1">
+              <RarityBadge rarity={r.variant.rarity} size="xs" variant="solid" />
+              <EditionBadge edition={r.item.edition} size="xs" variant="solid" />
+            </div>
+          </button>
+
+          {!compactDensity ? (
+            <div className="flex flex-1 flex-col justify-between p-2.5 gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-950 dark:text-white truncate">
+                  {r.variant.nameEn}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px] text-slate-500 dark:text-slate-400">
+                  <span className="truncate">{r.variant.cardNumber}</span>
+                  {selectedFolderId === 'all' && (
+                    <span className="truncate text-sky-600 dark:text-sky-400">
+                      · {r.folderPath}
+                    </span>
+                  )}
+                </div>
+                {r.targetIdr !== null && r.targetIdr > 0 && (
+                  <div
+                    className={`mt-1 font-mono text-[10px] font-semibold tabular-nums ${
+                      r.isHit
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-amber-600 dark:text-amber-400'
+                    }`}
+                  >
+                    {r.isHit
+                      ? `Target hit (${formatIdr(r.targetIdr, true)})`
+                      : `+${formatIdr(r.gapIdr, true)} over ${formatIdr(r.targetIdr, true)}`}
+                  </div>
+                )}
+              </div>
+
+              <div className="space-y-1.5 border-t border-rose-500/20 pt-2">
+                <div className="flex items-center justify-between font-mono text-xs font-bold tabular-nums text-rose-600 dark:text-rose-400">
+                  <span>{formatIdr(r.totalMarketIdr, true)}</span>
+                  <div className="flex items-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Decrease needed copies"
+                      onClick={() => onUpdateWishlist(r.item.id, { quantity: r.qty - 1 })}
+                      className="flex h-5 w-5 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Minus className="h-2.5 w-2.5" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Increase needed copies"
+                      onClick={() => onUpdateWishlist(r.item.id, { quantity: r.qty + 1 })}
+                      className="flex h-5 w-5 items-center justify-center rounded border border-rose-500/30 text-rose-600 dark:text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                    >
+                      <Plus className="h-2.5 w-2.5" />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, 1)}
+                    className="flex-1 rounded bg-emerald-600 hover:bg-emerald-700 py-1 text-[10px] font-semibold text-white cursor-pointer"
+                  >
+                    {r.qty > 1 ? '+1 Owned' : 'Acquired'}
+                  </button>
+                  {r.qty > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, r.qty)}
+                      className="rounded border border-emerald-600/50 px-1.5 py-1 text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                    >
+                      All
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="Remove from wishlist"
+                    onClick={() => onRemoveWishlist(r.item.id)}
+                    className="rounded border border-rose-500/30 p-1 text-rose-500 hover:bg-rose-500/10 cursor-pointer"
+                  >
+                    <Trash2 className="h-3 w-3" />
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : (
+            <div className="flex items-center justify-between border-t border-rose-500/20 px-1.5 py-1 text-[10px]">
+              <span className="truncate font-mono font-semibold text-rose-600 dark:text-rose-400 tabular-nums">
+                {formatIdr(r.totalMarketIdr, true)}
+              </span>
+              <button
+                type="button"
+                title={r.qty > 1 ? 'Acquire 1 copy' : 'Mark as acquired'}
+                onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, 1)}
+                className="rounded bg-emerald-600 hover:bg-emerald-700 px-1.5 py-0.5 font-semibold text-white cursor-pointer shrink-0"
+              >
+                +1
+              </button>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+
+  const renderBinderView = () => {
+    const emptySlotsCount = Math.max(0, BINDER_PAGE_SIZE - currentBinderSlice.length);
+    return (
+      <div className="p-4 sm:p-6 space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-600 dark:text-slate-400 font-mono tabular-nums">
+            9-Pocket Wishlist Binder · Page{' '}
+            <span className="font-bold text-slate-950 dark:text-white">
+              {safeBinderPage + 1}
+            </span>{' '}
+            of {totalBinderPages} · {rows.length} slot{rows.length === 1 ? '' : 's'}
+          </div>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={safeBinderPage === 0}
+              onClick={() => setBinderPage((p) => Math.max(0, p - 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" />
+              <span>Prev</span>
+            </button>
+            <span className="px-2 font-mono text-xs font-semibold tabular-nums text-slate-700 dark:text-slate-300">
+              {safeBinderPage + 1} / {totalBinderPages}
+            </span>
+            <button
+              type="button"
+              disabled={safeBinderPage >= totalBinderPages - 1}
+              onClick={() => setBinderPage((p) => Math.min(totalBinderPages - 1, p + 1))}
+              className="inline-flex items-center gap-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 cursor-pointer"
+            >
+              <span>Next</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+
+        <div className="mx-auto max-w-4xl rounded-2xl border border-slate-300 dark:border-slate-700/90 bg-slate-100/90 dark:bg-slate-950/90 p-3 sm:p-5">
+          <div className="grid grid-cols-3 gap-2.5 sm:gap-4">
+            {currentBinderSlice.map((r) => (
+              <div
+                key={r.item.id}
+                className="group relative flex flex-col rounded-lg border border-dashed border-rose-500/60 bg-rose-500/[0.04] p-1.5 sm:p-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectCard(r.variant)}
+                  className="relative aspect-[5/7] w-full overflow-hidden rounded-md bg-slate-200 dark:bg-slate-950 cursor-pointer"
+                >
+                  <CardImage
+                    variant={r.variant}
+                    preferredLang={r.item.edition === 'EN' ? 'en' : 'jp'}
+                    className="h-full w-full opacity-85 group-hover:opacity-100 transition-opacity"
+                  />
+                  <span className="absolute left-1.5 top-1.5 inline-flex items-center gap-0.5 rounded bg-rose-600/90 px-1.5 py-0.5 font-mono text-[10px] sm:text-xs font-bold text-white tabular-nums">
+                    <Heart className="h-2.5 w-2.5 fill-current" />
+                    ×{r.qty}
+                  </span>
+                  <div className="pointer-events-none absolute right-1.5 bottom-1.5 flex items-center gap-1">
+                    <RarityBadge rarity={r.variant.rarity} size="xs" variant="solid" />
+                    <EditionBadge edition={r.item.edition} size="xs" variant="solid" />
+                  </div>
+                </button>
+
+                <div className="mt-1.5 flex items-center justify-between gap-1 text-[10px] sm:text-[11px]">
+                  <div className="min-w-0">
+                    <div className="truncate font-semibold text-slate-900 dark:text-white">
+                      {r.variant.nameEn}
+                    </div>
+                    <div className="truncate font-mono text-[10px] text-rose-600 dark:text-rose-400 tabular-nums">
+                      {formatIdr(r.totalMarketIdr, true)}
+                      {selectedFolderId === 'all' && (
+                        <span className="text-sky-600 dark:text-sky-400">
+                          {' '}
+                          · {r.folderPath}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    title={r.qty > 1 ? 'Acquire 1 copy' : 'Mark acquired'}
+                    onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, 1)}
+                    className="shrink-0 rounded bg-emerald-600 hover:bg-emerald-700 px-1.5 py-1 text-[10px] font-semibold text-white cursor-pointer"
+                  >
+                    +1
+                  </button>
+                </div>
+              </div>
+            ))}
+
+            {Array.from({ length: emptySlotsCount }).map((_, idx) => (
+              <div
+                key={`empty-wish-pocket-${idx}`}
+                className="flex aspect-[5/7] items-center justify-center rounded-lg border border-dashed border-slate-300/70 dark:border-slate-800 bg-slate-200/30 dark:bg-slate-900/30 text-[10px] font-mono text-slate-400 dark:text-slate-600"
+              >
+                Empty Pocket
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  const renderListRows = () => (
+    <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
+      {rows.map((r) => {
+        const canJp = isVariantAvailableInEdition(r.variant, 'JP');
+        const canEn = isVariantAvailableInEdition(r.variant, 'EN');
+        return (
+          <div
+            key={r.item.id}
+            className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 text-xs hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+          >
+            <button
+              type="button"
+              onClick={() => onSelectCard(r.variant)}
+              className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
+            >
+              <CardImage
+                variant={r.variant}
+                preferredLang={r.item.edition === 'EN' ? 'en' : 'jp'}
+                compact
+                className="h-10 w-7 rounded-xs shrink-0"
+              />
+              <div className="min-w-0">
+                <div className="font-semibold text-slate-950 dark:text-white truncate max-w-[220px] sm:max-w-[300px]">
+                  {r.variant.nameEn}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                  <span>{r.variant.cardNumber}</span>
+                  <RarityBadge rarity={r.variant.rarity} size="xs" />
+                  <EditionBadge edition={r.item.edition} size="xs" variant="solid" />
+                  <span className="text-sky-600 dark:text-sky-400">· {r.folderPath}</span>
+                  {r.targetIdr !== null && r.targetIdr > 0 && (
+                    <span
+                      className={
+                        r.isHit
+                          ? 'text-emerald-600 dark:text-emerald-400 font-semibold'
+                          : 'text-amber-600 dark:text-amber-400'
+                      }
+                    >
+                      ·{' '}
+                      {r.isHit
+                        ? `At target (${formatIdr(r.targetIdr, true)})`
+                        : `+${formatIdr(r.gapIdr, true)} vs target`}
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+
+            <div className="flex flex-wrap items-center gap-2.5 shrink-0 ml-auto">
+              <select
+                aria-label="Preferred edition"
+                value={r.item.edition}
+                onChange={(e) =>
+                  onUpdateWishlist(r.item.id, { edition: e.target.value as CardEdition })
+                }
+                className={`rounded border px-1.5 py-1 font-mono text-[11px] font-bold ${
+                  r.item.edition === 'JP'
+                    ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                    : 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                }`}
+              >
+                <option value="JP" disabled={!canJp}>
+                  JP{!canJp ? ' (N/A)' : ''}
+                </option>
+                <option value="EN" disabled={!canEn}>
+                  EN{!canEn ? ' (N/A)' : ''}
+                </option>
+              </select>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  aria-label="Decrease needed copies"
+                  onClick={() => onUpdateWishlist(r.item.id, { quantity: r.qty - 1 })}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Minus className="h-3 w-3" />
+                </button>
+                <span className="w-7 text-center font-mono font-bold tabular-nums text-slate-950 dark:text-white">
+                  {r.qty}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Increase needed copies"
+                  onClick={() => onUpdateWishlist(r.item.id, { quantity: r.qty + 1 })}
+                  className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <Plus className="h-3 w-3" />
+                </button>
+              </div>
+
+              <div className="w-24 text-right font-mono tabular-nums">
+                <div className="font-bold text-slate-950 dark:text-white">
+                  {formatIdr(r.totalMarketIdr, true)}
+                </div>
+                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                  @{formatIdr(r.unitMarketIdr, true)}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, 1)}
+                  className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                >
+                  <Check className="h-3 w-3" />
+                  <span>{r.qty > 1 ? '+1 Owned' : 'Acquired'}</span>
+                </button>
+                {r.qty > 1 && (
+                  <button
+                    type="button"
+                    onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, r.qty)}
+                    className="rounded-md border border-emerald-600/50 px-2 py-1 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                  >
+                    All ({r.qty})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  aria-label="Remove from this folder wishlist"
+                  onClick={() => onRemoveWishlist(r.item.id)}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 cursor-pointer"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderTable = () => (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left border-collapse">
+        <thead>
+          <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+            <th className="py-3 pl-4 pr-2">Card</th>
+            <th className="py-3 px-2">Folder</th>
+            <th className="py-3 px-2">Edition</th>
+            <th className="py-3 px-2 text-center">Qty Needed</th>
+            <th className="py-3 px-2 text-right">Subtotal (IDR)</th>
+            <th className="py-3 px-2 text-right">Target Unit (IDR)</th>
+            <th className="py-3 px-2">Status</th>
+            <th className="py-3 pl-2 pr-4 text-right">Actions</th>
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
+          {rows.map((r) => {
+            const otherFolders = folders.filter((f) => f.id !== r.effectiveFolderId);
+            const canJp = isVariantAvailableInEdition(r.variant, 'JP');
+            const canEn = isVariantAvailableInEdition(r.variant, 'EN');
+            return (
+              <tr
+                key={r.item.id}
+                className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+              >
+                <td className="py-3 pl-4 pr-2">
+                  <button
+                    type="button"
+                    onClick={() => onSelectCard(r.variant)}
+                    className="flex items-center gap-3 text-left cursor-pointer"
+                  >
+                    <CardImage
+                      variant={r.variant}
+                      preferredLang={r.item.edition === 'EN' ? 'en' : 'jp'}
+                      compact
+                      className="h-12 w-9 rounded-xs shrink-0"
+                    />
+                    <div className="min-w-0">
+                      <div className="font-semibold text-slate-950 dark:text-white hover:text-sky-500 truncate max-w-[190px]">
+                        {r.variant.nameEn}
+                      </div>
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                        <span>{r.variant.cardNumber}</span>
+                        <RarityBadge rarity={r.variant.rarity} size="xs" />
+                        <span>{r.variant.cardTypeLabel}</span>
+                      </div>
+                    </div>
+                  </button>
+                </td>
+
+                <td className="py-3 px-2">
+                  <div className="flex flex-col gap-1.5 min-w-[140px]">
+                    <select
+                      aria-label="Folder for this wishlist entry"
+                      value={r.effectiveFolderId}
+                      onChange={(e) => onMoveWishlistToFolder(r.item.id, e.target.value)}
+                      className="rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-xs font-medium text-slate-900 dark:text-slate-100"
+                    >
+                      {folders.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {formatFolderPath(folders, f.id)} ({f.isPile ? 'Pile' : 'Deck'})
+                        </option>
+                      ))}
+                    </select>
+
+                    {otherFolders.length > 0 && (
+                      <div className="flex items-center gap-1">
+                        <CopyPlus className="h-3 w-3 text-slate-400 shrink-0" />
+                        <select
+                          aria-label="Also add this card to another folder"
+                          defaultValue=""
+                          onChange={(e) => {
+                            const dest = e.target.value;
+                            if (!dest) return;
+                            onDuplicateWishlistToFolder(r.item.id, dest);
+                            e.target.value = '';
+                          }}
+                          className="w-full rounded border border-dashed border-slate-300 dark:border-slate-700 bg-transparent px-1.5 py-0.5 text-[10px] text-slate-500 dark:text-slate-400 hover:border-sky-400 cursor-pointer"
+                        >
+                          <option value="">+ Also add to folder...</option>
+                          {otherFolders.map((f) => (
+                            <option key={f.id} value={f.id}>
+                              {formatFolderPath(folders, f.id)}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    )}
+                  </div>
+                </td>
+
+                <td className="py-3 px-2">
+                  <div className="inline-flex items-center gap-1.5">
+                    <EditionBadge edition={r.item.edition} size="xs" variant="solid" />
+                    <select
+                      aria-label="Preferred edition"
+                      value={r.item.edition}
+                      onChange={(e) =>
+                        onUpdateWishlist(r.item.id, {
+                          edition: e.target.value as CardEdition,
+                        })
+                      }
+                      className={`rounded border px-2 py-1 font-mono text-xs font-bold ${
+                        r.item.edition === 'JP'
+                          ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                          : 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
+                      }`}
+                    >
+                      <option value="JP" disabled={!canJp}>
+                        JP{!canJp ? ' (N/A)' : ''}
+                      </option>
+                      <option value="EN" disabled={!canEn}>
+                        EN{!canEn ? ' (N/A)' : ''}
+                      </option>
+                    </select>
+                  </div>
+                </td>
+
+                <td className="py-3 px-2">
+                  <div className="flex items-center justify-center gap-1">
+                    <button
+                      type="button"
+                      aria-label="Decrease needed copies"
+                      onClick={() => onUpdateWishlist(r.item.id, { quantity: r.qty - 1 })}
+                      className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Minus className="h-3 w-3" />
+                    </button>
+                    <span className="w-7 text-center font-mono font-bold tabular-nums text-slate-950 dark:text-white">
+                      {r.qty}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase needed copies"
+                      onClick={() => onUpdateWishlist(r.item.id, { quantity: r.qty + 1 })}
+                      className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      <Plus className="h-3 w-3" />
+                    </button>
+                  </div>
+                </td>
+
+                <td className="py-3 px-2 text-right whitespace-nowrap">
+                  <div className="font-mono font-bold tabular-nums text-slate-950 dark:text-white">
+                    {formatIdr(r.totalMarketIdr)}
+                  </div>
+                  <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                    {formatIdr(r.unitMarketIdr, true)} ea ·{' '}
+                    {r.prices.primarySource === 'US'
+                      ? formatUsd(r.prices.usUsd)
+                      : formatJpy(r.prices.jpJpy)}
+                  </div>
+                </td>
+
+                <td className="py-3 px-2 text-right">
+                  <NumericInput
+                    min={0}
+                    max={10000000000}
+                    step={1000}
+                    allowEmpty
+                    placeholder="Set target..."
+                    aria-label={`Target buy price in IDR for ${r.variant.nameEn}`}
+                    value={r.targetIdr}
+                    onChange={(num) => {
+                      onUpdateWishlist(r.item.id, { targetPriceIdr: num });
+                    }}
+                    className="w-28 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
+                  />
+                </td>
+
+                <td className="py-3 px-2 whitespace-nowrap font-mono text-[11px]">
+                  {r.targetIdr === null || r.targetIdr <= 0 ? (
+                    <span className="text-slate-500 dark:text-slate-400">Watching</span>
+                  ) : r.isHit ? (
+                    <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                      At / Below Target
+                    </span>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400 tabular-nums">
+                      +{formatIdr(r.gapIdr, true)} above
+                    </span>
+                  )}
+                </td>
+
+                <td className="py-3 pl-2 pr-4 text-right whitespace-nowrap">
+                  <div className="inline-flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, 1)}
+                      className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer"
+                    >
+                      <span>{r.qty > 1 ? '+1 Owned' : 'Acquired'}</span>
+                      <ArrowRight className="h-3 w-3" />
+                    </button>
+                    {r.qty > 1 && (
+                      <button
+                        type="button"
+                        onClick={() => onAcquireCopies(r.item, r.variant, r.unitMarketIdr, r.qty)}
+                        className="rounded-md border border-emerald-600/50 px-2 py-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
+                      >
+                        All ({r.qty})
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Remove from this folder wishlist"
+                      onClick={() => onRemoveWishlist(r.item.id)}
+                      className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </td>
+              </tr>
+            );
+          })}
+        </tbody>
+      </table>
+    </div>
+  );
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -273,70 +1048,118 @@ export function WishlistView({
 
       {/* Per-Folder Wishlist Tabs */}
       <div className="flex flex-wrap items-center gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-        <button
-          type="button"
-          onClick={() => setSelectedFolderId('all')}
-          className={`inline-flex items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+        <div
+          className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
             selectedFolderId === 'all'
               ? 'border-sky-500 bg-sky-500/10 text-sky-700 dark:text-sky-300'
               : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-400 hover:border-slate-400'
           }`}
         >
-          <span>All Folders</span>
-          <span className="font-mono text-[11px] tabular-nums opacity-80">
-            ({totalAllCopies})
-          </span>
-        </button>
+          <button
+            type="button"
+            onClick={() => setSelectedFolderId('all')}
+            className="inline-flex items-center gap-2 cursor-pointer"
+          >
+            <span>All Folders</span>
+            <span className="font-mono text-[11px] tabular-nums opacity-80">
+              ({totalAllCopies})
+            </span>
+          </button>
+          <HelpTooltip
+            text={FOLDER_TOOLTIPS.allActive}
+            label="About All Folders"
+            iconClassName="h-3 w-3"
+          />
+        </div>
 
         {folders.map((f) => {
           const stat = folderCounts.get(f.id) || { entries: 0, copies: 0, costIdr: 0 };
           const active = selectedFolderId === f.id;
           const isUnfoldered = f.id === DEFAULT_FOLDER_ID;
           const isSold = f.id === SOLD_FOLDER_ID;
+          const isStaples = f.id === STAPLES_FOLDER_ID;
+          const isProxy = Boolean(f.excludeFromValuation && !isSold && !isStaples);
           return (
-            <button
+            <div
               key={f.id}
-              type="button"
-              onClick={() => setSelectedFolderId(f.id)}
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors ${
                 isUnfoldered
                   ? active
                     ? 'border-amber-500 border-l-4 border-l-amber-500 bg-amber-500/20 text-amber-900 dark:text-amber-200'
                     : 'border-amber-400/60 dark:border-amber-500/40 border-l-4 border-l-amber-500 bg-amber-50/80 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 hover:bg-amber-100/80 dark:hover:bg-amber-500/15'
-                  : isSold
+                  : isStaples
                     ? active
-                      ? 'border-emerald-500 border-l-4 border-l-emerald-500 bg-emerald-500/20 text-emerald-900 dark:text-emerald-200'
-                      : 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/15'
-                    : active
-                      ? 'border-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                      : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-400 hover:border-slate-400'
+                      ? 'border-indigo-500 border-l-4 border-l-indigo-500 bg-indigo-500/20 text-indigo-900 dark:text-indigo-200'
+                      : 'border-indigo-400/60 dark:border-indigo-500/40 border-l-4 border-l-indigo-500 bg-indigo-50/80 dark:bg-indigo-500/10 text-indigo-800 dark:text-indigo-300 hover:bg-indigo-100/80 dark:hover:bg-indigo-500/15'
+                    : isSold
+                      ? active
+                        ? 'border-emerald-500 border-l-4 border-l-emerald-500 bg-emerald-500/20 text-emerald-900 dark:text-emerald-200'
+                        : 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/80 dark:bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-100/80 dark:hover:bg-emerald-500/15'
+                      : isProxy
+                        ? active
+                          ? 'border-violet-500 border-l-4 border-l-violet-500 bg-violet-500/15 text-violet-900 dark:text-violet-200'
+                          : 'border-violet-400/50 dark:border-violet-500/40 border-l-4 border-l-violet-500 bg-violet-50/50 dark:bg-violet-500/10 text-violet-800 dark:text-violet-300 hover:bg-violet-100/60 dark:hover:bg-violet-500/15'
+                        : active
+                          ? 'border-rose-500 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] text-slate-600 dark:text-slate-400 hover:border-slate-400'
               }`}
             >
-              {isSold ? (
-                <Tag className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
-              ) : isUnfoldered ? (
-                <Layers className="h-3.5 w-3.5 shrink-0 text-amber-500" />
-              ) : (
-                <Folder className="h-3.5 w-3.5 shrink-0" />
-              )}
-              <span>{formatFolderPath(folders, f.id)}</span>
-              {isUnfoldered && (
-                <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
-                  Default
+              <button
+                type="button"
+                onClick={() => setSelectedFolderId(f.id)}
+                className="inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                {isSold ? (
+                  <Tag className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                ) : isUnfoldered ? (
+                  <Layers className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                ) : (
+                  <Folder className="h-3.5 w-3.5 shrink-0" />
+                )}
+                <span>{formatFolderPath(folders, f.id)}</span>
+                {isUnfoldered && (
+                  <span className="rounded bg-amber-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300">
+                    Default
+                  </span>
+                )}
+                {isStaples && (
+                  <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300">
+                    Staples
+                  </span>
+                )}
+                {isSold && (
+                  <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300">
+                    Sold
+                  </span>
+                )}
+                {isProxy && (
+                  <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300">
+                    Proxy
+                  </span>
+                )}
+                <span className="font-mono text-[10px] opacity-70">
+                  {f.isPile ? 'Pile' : 'Deck'}
                 </span>
-              )}
-              {isSold && (
-                <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300">
-                  Sold
+                <span className="font-mono text-[11px] tabular-nums font-bold">
+                  ({stat.copies})
                 </span>
+              </button>
+              {(isUnfoldered || isStaples || isSold || isProxy) && (
+                <HelpTooltip
+                  text={
+                    isUnfoldered
+                      ? FOLDER_TOOLTIPS.unfoldered
+                      : isStaples
+                      ? FOLDER_TOOLTIPS.staples
+                      : isSold
+                      ? FOLDER_TOOLTIPS.sold
+                      : FOLDER_TOOLTIPS.proxy
+                  }
+                  label={`About ${f.name}`}
+                  iconClassName="h-3 w-3"
+                />
               )}
-              <span className="font-mono text-[10px] opacity-70">
-                {f.isPile ? 'Pile' : 'Deck'}
-              </span>
-              <span className="font-mono text-[11px] tabular-nums font-bold">
-                ({stat.copies})
-              </span>
-            </button>
+            </div>
           );
         })}
       </div>
@@ -538,7 +1361,7 @@ export function WishlistView({
         </section>
       )}
 
-      {rows.length === 0 ? (
+      {scopedEntryCount === 0 ? (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] px-6 py-16 text-center max-w-xl mx-auto">
           <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white">
             {activeFolderObj
@@ -598,228 +1421,187 @@ export function WishlistView({
             </div>
           </div>
 
-          {/* Per-Folder Wishlist Table */}
-          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-x-auto">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  <th className="py-3 pl-4 pr-2">Card</th>
-                  <th className="py-3 px-2">Folder</th>
-                  <th className="py-3 px-2">Edition</th>
-                  <th className="py-3 px-2 text-center">Qty Needed</th>
-                  <th className="py-3 px-2 text-right">Subtotal (IDR)</th>
-                  <th className="py-3 px-2 text-right">Target Unit (IDR)</th>
-                  <th className="py-3 px-2">Status</th>
-                  <th className="py-3 pl-2 pr-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/80 text-xs">
-                {rows.map((r) => {
-                  const otherFolders = folders.filter((f) => f.id !== r.effectiveFolderId);
+          {/* Filter, Sorting & 5-Mode View Container */}
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] overflow-hidden">
+            <div className="flex flex-wrap items-center gap-2.5 border-b border-slate-200 dark:border-slate-800 p-4">
+              <div className="relative flex-1 min-w-[170px]">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter wishlist cards..."
+                  aria-label="Filter wishlist cards"
+                  className="w-full rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 py-1.5 pl-9 pr-3 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:border-sky-500 focus:outline-none"
+                />
+              </div>
+
+              {/* Edition Filter */}
+              <div className="flex items-center rounded-lg bg-slate-100 dark:bg-slate-900 p-0.5 text-xs">
+                {(['all', 'JP', 'EN'] as const).map((ed) => (
+                  <button
+                    key={ed}
+                    type="button"
+                    onClick={() => setEditionFilter(ed)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      editionFilter === ed
+                        ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400'
+                    }`}
+                  >
+                    {ed === 'all' ? 'All' : ed}
+                  </button>
+                ))}
+              </div>
+
+              {/* Card Type Filter */}
+              <select
+                aria-label="Filter by card type"
+                value={cardTypeFilter}
+                onChange={(e) => {
+                  const next = e.target.value as 'all' | CardCategory;
+                  setCardTypeFilter(next);
+                  if (next !== 'holomem') setHolomemBloomFilter('all');
+                  if (next !== 'support') setSupportSubtypeFilter('all');
+                }}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-sky-500 focus:outline-none cursor-pointer"
+              >
+                <option value="all">All Card Types</option>
+                <option value="oshi">Oshi</option>
+                <option value="holomem">Holomem</option>
+                <option value="support">Support</option>
+                <option value="cheer">Cheer</option>
+              </select>
+
+              {cardTypeFilter === 'holomem' && (
+                <select
+                  aria-label="Filter Holomem bloom stage"
+                  value={holomemBloomFilter}
+                  onChange={(e) =>
+                    setHolomemBloomFilter(e.target.value as HolomemBloomFilter)
+                  }
+                  className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1.5 text-xs font-semibold text-sky-700 dark:text-sky-300 focus:border-sky-500 focus:outline-none cursor-pointer"
+                >
+                  <option value="all">All Holomem Stages</option>
+                  <option value="debut">Debut</option>
+                  <option value="1st">1st</option>
+                  <option value="2nd">2nd</option>
+                  <option value="buzz">Buzz</option>
+                  <option value="spot">Spot</option>
+                </select>
+              )}
+
+              {cardTypeFilter === 'support' && (
+                <select
+                  aria-label="Filter Support subtype"
+                  value={supportSubtypeFilter}
+                  onChange={(e) =>
+                    setSupportSubtypeFilter(e.target.value as SupportSubtypeFilter)
+                  }
+                  className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300 focus:border-emerald-500 focus:outline-none cursor-pointer"
+                >
+                  <option value="all">All Support Subtypes</option>
+                  <option value="fan">Fan</option>
+                  <option value="mascot">Mascot</option>
+                  <option value="event">Event</option>
+                  <option value="tool">Tool</option>
+                  <option value="item">Item</option>
+                  <option value="staff">Staff</option>
+                  <option value="limited">Limited</option>
+                </select>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setNoAltArtOnly((v) => !v)}
+                className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  noAltArtOnly
+                    ? 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-600 dark:text-slate-300 hover:border-slate-400'
+                }`}
+              >
+                <span>No Alt Art</span>
+              </button>
+
+              {hasActiveFilters && (
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  <span>Reset</span>
+                </button>
+              )}
+
+              {/* Card Sort Selector */}
+              <select
+                aria-label="Sort wishlist cards"
+                value={sortMode}
+                onChange={(e) => setSortMode(e.target.value as WishlistSortMode)}
+                className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 focus:border-sky-500 focus:outline-none cursor-pointer"
+              >
+                <option value="number-rarity">Sort: Card # → Rarity</option>
+                <option value="value-desc">Sort: Value High → Low</option>
+                <option value="value-asc">Sort: Value Low → High</option>
+                <option value="name-asc">Sort: Name A → Z</option>
+              </select>
+
+              {/* 5 View Modes Switcher */}
+              <div
+                role="group"
+                aria-label="Wishlist view mode"
+                className="flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5 text-xs overflow-x-auto ml-auto"
+              >
+                {VIEW_MODES.map((m) => {
+                  const Icon = m.icon;
+                  const active = viewMode === m.id;
                   return (
-                    <tr
-                      key={r.item.id}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
+                    <button
+                      key={m.id}
+                      type="button"
+                      title={`${m.label} view`}
+                      onClick={() => setViewMode(m.id)}
+                      className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                          : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
                     >
-                      <td className="py-3 pl-4 pr-2">
-                        <button
-                          type="button"
-                          onClick={() => onSelectCard(r.variant)}
-                          className="flex items-center gap-3 text-left cursor-pointer"
-                        >
-                          <CardImage
-                            variant={r.variant}
-                            preferredLang={r.item.edition === 'EN' ? 'en' : 'jp'}
-                            compact
-                            className="h-12 w-9 rounded-xs shrink-0"
-                          />
-                          <div className="min-w-0">
-                            <div className="font-semibold text-slate-950 dark:text-white hover:text-sky-500 truncate max-w-[190px]">
-                              {r.variant.nameEn}
-                            </div>
-                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                              <span>{r.variant.cardNumber}</span>
-                              <RarityBadge rarity={r.variant.rarity} size="xs" />
-                              <span>{r.variant.cardTypeLabel}</span>
-                            </div>
-                          </div>
-                        </button>
-                      </td>
-
-                      <td className="py-3 px-2">
-                        <div className="flex flex-col gap-1.5 min-w-[140px]">
-                          <select
-                            aria-label="Folder for this wishlist entry"
-                            value={r.effectiveFolderId}
-                            onChange={(e) =>
-                              onMoveWishlistToFolder(r.item.id, e.target.value)
-                            }
-                            className="rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-xs font-medium text-slate-900 dark:text-slate-100"
-                          >
-                            {folders.map((f) => (
-                              <option key={f.id} value={f.id}>
-                                {formatFolderPath(folders, f.id)} ({f.isPile ? 'Pile' : 'Deck'})
-                              </option>
-                            ))}
-                          </select>
-
-                          {otherFolders.length > 0 && (
-                            <div className="flex items-center gap-1">
-                              <CopyPlus className="h-3 w-3 text-slate-400 shrink-0" />
-                              <select
-                                aria-label="Also add this card to another folder"
-                                defaultValue=""
-                                onChange={(e) => {
-                                  const dest = e.target.value;
-                                  if (!dest) return;
-                                  onDuplicateWishlistToFolder(r.item.id, dest);
-                                  e.target.value = '';
-                                }}
-                                className="w-full rounded border border-dashed border-slate-300 dark:border-slate-700 bg-transparent px-1.5 py-0.5 text-[10px] text-slate-500 dark:text-slate-400 hover:border-sky-400 cursor-pointer"
-                              >
-                                <option value="">+ Also add to folder...</option>
-                                {otherFolders.map((f) => (
-                                  <option key={f.id} value={f.id}>
-                                    {formatFolderPath(folders, f.id)}
-                                  </option>
-                                ))}
-                              </select>
-                            </div>
-                          )}
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-2">
-                        <div className="inline-flex items-center gap-1.5">
-                          <EditionBadge edition={r.item.edition} size="xs" variant="solid" />
-                          <select
-                            aria-label="Preferred edition"
-                            value={r.item.edition}
-                            onChange={(e) =>
-                              onUpdateWishlist(r.item.id, {
-                                edition: e.target.value as CardEdition,
-                              })
-                            }
-                            className={`rounded border px-2 py-1 font-mono text-xs font-bold ${
-                              r.item.edition === 'JP'
-                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
-                                : 'border-blue-500/40 bg-blue-500/10 text-blue-700 dark:text-blue-300'
-                            }`}
-                          >
-                            <option value="JP">JP</option>
-                            <option value="EN">EN</option>
-                          </select>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-2">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            type="button"
-                            aria-label="Decrease needed copies"
-                            onClick={() =>
-                              onUpdateWishlist(r.item.id, { quantity: r.qty - 1 })
-                            }
-                            className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <Minus className="h-3 w-3" />
-                          </button>
-                          <span className="w-7 text-center font-mono font-bold tabular-nums text-slate-950 dark:text-white">
-                            {r.qty}
-                          </span>
-                          <button
-                            type="button"
-                            aria-label="Increase needed copies"
-                            onClick={() =>
-                              onUpdateWishlist(r.item.id, { quantity: r.qty + 1 })
-                            }
-                            className="flex h-6 w-6 items-center justify-center rounded border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          >
-                            <Plus className="h-3 w-3" />
-                          </button>
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-2 text-right whitespace-nowrap">
-                        <div className="font-mono font-bold tabular-nums text-slate-950 dark:text-white">
-                          {formatIdr(r.totalMarketIdr)}
-                        </div>
-                        <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                          {formatIdr(r.unitMarketIdr, true)} ea ·{' '}
-                          {r.prices.primarySource === 'US'
-                            ? formatUsd(r.prices.usUsd)
-                            : formatJpy(r.prices.jpJpy)}
-                        </div>
-                      </td>
-
-                      <td className="py-3 px-2 text-right">
-                        <NumericInput
-                          min={0}
-                          max={10000000000}
-                          step={1000}
-                          allowEmpty
-                          placeholder="Set target..."
-                          aria-label={`Target buy price in IDR for ${r.variant.nameEn}`}
-                          value={r.targetIdr}
-                          onChange={(num) => {
-                            onUpdateWishlist(r.item.id, { targetPriceIdr: num });
-                          }}
-                          className="w-28 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2 py-1 text-right font-mono text-xs tabular-nums text-slate-900 dark:text-slate-100 focus:border-sky-500 focus:outline-none"
-                        />
-                      </td>
-
-                      <td className="py-3 px-2 whitespace-nowrap font-mono text-[11px]">
-                        {r.targetIdr === null || r.targetIdr <= 0 ? (
-                          <span className="text-slate-500 dark:text-slate-400">Watching</span>
-                        ) : r.isHit ? (
-                          <span className="font-semibold text-emerald-600 dark:text-emerald-400">
-                            At / Below Target
-                          </span>
-                        ) : (
-                          <span className="text-amber-600 dark:text-amber-400 tabular-nums">
-                            +{formatIdr(r.gapIdr, true)} above
-                          </span>
-                        )}
-                      </td>
-
-                      <td className="py-3 pl-2 pr-4 text-right whitespace-nowrap">
-                        <div className="inline-flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onAcquireCopies(r.item, r.variant, r.unitMarketIdr, 1)
-                            }
-                            className="inline-flex items-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-2.5 py-1.5 text-[11px] font-semibold transition-colors cursor-pointer"
-                          >
-                            <span>{r.qty > 1 ? '+1 Owned' : 'Acquired'}</span>
-                            <ArrowRight className="h-3 w-3" />
-                          </button>
-                          {r.qty > 1 && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onAcquireCopies(r.item, r.variant, r.unitMarketIdr, r.qty)
-                              }
-                              className="rounded-md border border-emerald-600/50 px-2 py-1.5 text-[11px] font-semibold text-emerald-600 dark:text-emerald-400 hover:bg-emerald-600 hover:text-white cursor-pointer"
-                            >
-                              All ({r.qty})
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            aria-label="Remove from this folder wishlist"
-                            onClick={() => onRemoveWishlist(r.item.id)}
-                            className="inline-flex h-7 w-7 items-center justify-center rounded text-slate-400 hover:bg-rose-500/10 hover:text-rose-500 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
+                      <Icon className="h-3.5 w-3.5" />
+                      <span className="hidden sm:inline">{m.label}</span>
+                    </button>
                   );
                 })}
-              </tbody>
-            </table>
+              </div>
+            </div>
+
+            {rows.length === 0 ? (
+              <div className="px-6 py-14 text-center">
+                <h3 className="font-display text-base font-bold text-slate-950 dark:text-white">
+                  No wishlist cards match your current filters
+                </h3>
+                <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-400 max-w-md mx-auto">
+                  Try clearing or adjusting your card type, bloom, support subtype, No Alt Art, or edition filter.
+                </p>
+                <button
+                  type="button"
+                  onClick={resetFilters}
+                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Reset Filters</span>
+                </button>
+              </div>
+            ) : viewMode === 'binder' ? (
+              renderBinderView()
+            ) : viewMode === 'table' ? (
+              renderTable()
+            ) : viewMode === 'list' ? (
+              renderListRows()
+            ) : (
+              renderGridCards(viewMode === 'compact')
+            )}
           </div>
         </>
       )}

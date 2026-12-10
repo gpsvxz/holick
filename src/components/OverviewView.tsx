@@ -432,7 +432,7 @@ export function OverviewView({
                 {snapshots.length} daily snapshot{snapshots.length === 1 ? '' : 's'}
               </span>
               <span className="mx-1.5 text-slate-400 dark:text-slate-600">·</span>
-              <span>Excludes Sold &amp; Support Staples folders</span>
+              <span>Excludes Sold, Support Staples &amp; Proxy folders</span>
               {snapshots.length === 1 && (
                 <>
                   <span className="mx-1.5 text-slate-400 dark:text-slate-600">·</span>

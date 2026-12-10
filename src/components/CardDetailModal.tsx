@@ -27,6 +27,7 @@ import {
 import {
   DEFAULT_FOLDER_ID,
   SOLD_FOLDER_ID,
+  STAPLES_FOLDER_ID,
   type CardEdition,
   type CardHistoryResponse,
   type CardVariant,
@@ -55,7 +56,9 @@ import { getCardFoilTier, getFoilTierLabel } from '../utils/foil';
 import {
   CardAvailabilityBadges,
   EditionBadge,
+  JapanFlagIcon,
   RarityBadge,
+  UsUkFlagIcon,
   getVariantAvailability,
   isVariantAvailableInEdition,
 } from './CardBadges';
@@ -311,8 +314,15 @@ export function CardDetailModal({
   const alternateEdition: CardEdition = edition === 'JP' ? 'EN' : 'JP';
   const hasAlternateEdition = edition === 'JP' ? hasEn : hasJp;
 
-  const totalOwnedQty = portfolioItems.reduce((s, p) => s + (p.quantity || 1), 0);
-  const ownedFolderCount = new Set(portfolioItems.map((p) => p.folderId)).size;
+  const excludedOwnedFolderIds = new Set<string>([SOLD_FOLDER_ID, STAPLES_FOLDER_ID]);
+  for (const f of folders) {
+    if (f.excludeFromValuation) excludedOwnedFolderIds.add(f.id);
+  }
+  const countedPortfolioItems = portfolioItems.filter(
+    (p) => !excludedOwnedFolderIds.has(p.folderId)
+  );
+  const totalOwnedQty = countedPortfolioItems.reduce((s, p) => s + (p.quantity || 1), 0);
+  const ownedFolderCount = new Set(countedPortfolioItems.map((p) => p.folderId)).size;
 
   const activeImgUrl = getCardImageUrl(variant, artLang);
   const isCurrentImgOffline = Boolean(activeImgUrl && cachedUrls.has(activeImgUrl));
@@ -865,21 +875,45 @@ export function CardDetailModal({
                 {/* Shared Defaults for New Folder Additions */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
                   <div>
-                    <label className="block text-[11px] text-slate-500 mb-1">Edition</label>
-                    <select
-                      value={edition}
-                      onChange={(e) => {
-                        const ed = e.target.value as CardEdition;
-                        setEdition(ed);
-                        setArtLang(ed === 'EN' ? 'en' : 'jp');
-                        const p = computeVariantPrices(variant, rates, ed);
-                        if (p.primaryIdr !== null) setBuyPriceIdr(p.primaryIdr);
-                      }}
-                      className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-2.5 py-1.5 text-xs text-slate-900 dark:text-slate-100"
-                    >
-                      <option value="JP">JP{!hasJp ? ' (Not Available)' : ''}</option>
-                      <option value="EN">EN{!hasEn ? ' (Not Available)' : ''}</option>
-                    </select>
+                    <span className="block text-[11px] text-slate-500 mb-1">Edition</span>
+                    <div className="grid grid-cols-2 gap-1.5" role="group" aria-label="Card edition">
+                      <button
+                        type="button"
+                        aria-pressed={edition === 'JP'}
+                        onClick={() => {
+                          setEdition('JP');
+                          setArtLang('jp');
+                          const p = computeVariantPrices(variant, rates, 'JP');
+                          if (p.primaryIdr !== null) setBuyPriceIdr(p.primaryIdr);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                          edition === 'JP'
+                            ? 'border-rose-600 bg-rose-600 text-white shadow-xs'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-rose-400'
+                        } ${!hasJp && edition !== 'JP' ? 'opacity-60' : ''}`}
+                      >
+                        <JapanFlagIcon className="h-3.5 w-[21px] rounded-[2px] ring-1 ring-black/15" />
+                        <span>JP{!hasJp ? ' (N/A)' : ''}</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-pressed={edition === 'EN'}
+                        onClick={() => {
+                          setEdition('EN');
+                          setArtLang('en');
+                          const p = computeVariantPrices(variant, rates, 'EN');
+                          if (p.primaryIdr !== null) setBuyPriceIdr(p.primaryIdr);
+                        }}
+                        className={`inline-flex items-center justify-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                          edition === 'EN'
+                            ? 'border-blue-600 bg-blue-600 text-white shadow-xs'
+                            : 'border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:border-blue-400'
+                        } ${!hasEn && edition !== 'EN' ? 'opacity-60' : ''}`}
+                      >
+                        <UsUkFlagIcon className="h-3.5 w-[21px] rounded-[2px] ring-1 ring-black/15" />
+                        <span>EN{!hasEn ? ' (N/A)' : ''}</span>
+                      </button>
+                    </div>
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-500 mb-1">
@@ -944,17 +978,21 @@ export function CardDetailModal({
                         .reduce((s, p) => s + (p.quantity || 1), 0);
                       const isUnfoldered = f.id === DEFAULT_FOLDER_ID;
                       const isSold = f.id === SOLD_FOLDER_ID;
+                      const isStaples = f.id === STAPLES_FOLDER_ID;
+                      const isProxy = Boolean(f.excludeFromValuation && !isSold && !isStaples);
 
                       return (
                         <div
                           key={f.id}
                           className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
                             entry
-                              ? 'border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-500/10'
+                              ? isProxy || isSold || isStaples
+                                ? 'border-violet-500/50 bg-violet-500/5 dark:bg-violet-500/10'
+                                : 'border-emerald-500/50 bg-emerald-500/5 dark:bg-emerald-500/10'
                               : isUnfoldered
                                 ? 'border-amber-400/60 dark:border-amber-500/40 border-l-4 border-l-amber-500 bg-amber-50/70 dark:bg-amber-500/10'
-                                : isSold
-                                  ? 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/70 dark:bg-emerald-500/10'
+                                : isProxy || isSold || isStaples
+                                  ? 'border-violet-400/50 dark:border-violet-500/40 border-l-4 border-l-violet-500 bg-violet-50/40 dark:bg-violet-500/5'
                                   : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50'
                           }`}
                         >
@@ -964,8 +1002,8 @@ export function CardDetailModal({
                                 className={`font-semibold truncate ${
                                   isUnfoldered
                                     ? 'text-amber-900 dark:text-amber-200'
-                                    : isSold
-                                      ? 'text-emerald-900 dark:text-emerald-200'
+                                    : isSold || isStaples
+                                      ? 'text-violet-900 dark:text-violet-200'
                                       : 'text-slate-900 dark:text-slate-100'
                                 }`}
                               >
@@ -979,6 +1017,19 @@ export function CardDetailModal({
                               {isSold && (
                                 <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 shrink-0">
                                   Sold
+                                </span>
+                              )}
+                              {isStaples && (
+                                <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300 shrink-0">
+                                  Staples
+                                </span>
+                              )}
+                              {isProxy && (
+                                <span
+                                  title="Proxy folder: not counted as owned or priced"
+                                  className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300 shrink-0"
+                                >
+                                  Proxy
                                 </span>
                               )}
                             </div>
@@ -1103,9 +1154,13 @@ export function CardDetailModal({
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                     {folders.map((f) => {
-                      const entry = wishlistItems.find((w) => w.folderId === f.id);
+                      const entry =
+                        wishlistItems.find((w) => w.folderId === f.id && w.edition === edition) ??
+                        wishlistItems.find((w) => w.folderId === f.id);
                       const isUnfoldered = f.id === DEFAULT_FOLDER_ID;
                       const isSold = f.id === SOLD_FOLDER_ID;
+                      const isStaples = f.id === STAPLES_FOLDER_ID;
+                      const isProxy = Boolean(f.excludeFromValuation && !isSold && !isStaples);
                       return (
                         <div
                           key={f.id}
@@ -1114,8 +1169,8 @@ export function CardDetailModal({
                               ? 'border-rose-500/50 bg-rose-500/5 dark:bg-rose-500/10'
                               : isUnfoldered
                                 ? 'border-amber-400/60 dark:border-amber-500/40 border-l-4 border-l-amber-500 bg-amber-50/70 dark:bg-amber-500/10'
-                                : isSold
-                                  ? 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/70 dark:bg-emerald-500/10'
+                                : isProxy || isSold || isStaples
+                                  ? 'border-violet-400/50 dark:border-violet-500/40 border-l-4 border-l-violet-500 bg-violet-50/40 dark:bg-violet-500/5'
                                   : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/50'
                           }`}
                         >
@@ -1125,8 +1180,8 @@ export function CardDetailModal({
                                 className={`font-semibold truncate ${
                                   isUnfoldered
                                     ? 'text-amber-900 dark:text-amber-200'
-                                    : isSold
-                                      ? 'text-emerald-900 dark:text-emerald-200'
+                                    : isSold || isStaples || isProxy
+                                      ? 'text-violet-900 dark:text-violet-200'
                                       : 'text-slate-900 dark:text-slate-100'
                                 }`}
                               >
@@ -1138,8 +1193,21 @@ export function CardDetailModal({
                                 </span>
                               )}
                               {isSold && (
-                                <span className="rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-700 dark:text-emerald-300 shrink-0">
+                                <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300 shrink-0">
                                   Sold
+                                </span>
+                              )}
+                              {isStaples && (
+                                <span className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300 shrink-0">
+                                  Staples
+                                </span>
+                              )}
+                              {isProxy && (
+                                <span
+                                  title="Proxy folder: not counted as owned or priced"
+                                  className="rounded bg-violet-500/20 px-1 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-700 dark:text-violet-300 shrink-0"
+                                >
+                                  Proxy
                                 </span>
                               )}
                             </div>

@@ -77,6 +77,9 @@ jobs:
       - name: Build static web bundle for APK
         run: npm run build:apk
 
+      - name: Download & bundle compressed card images into APK
+        run: npm run bundle:apk-images
+
       - name: Install Capacitor CLI & Android platform
         run: |
           npm install --no-save --legacy-peer-deps @capacitor/core@6.2.0 @capacitor/cli @capacitor/android @codetrix-studio/capacitor-google-auth@3.3.6

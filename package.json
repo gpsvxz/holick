@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
-    "build:apk": "VITE_STATIC_SITE=true VITE_BASE_PATH=/ vite build",
+    "build:apk": "VITE_STATIC_SITE=true VITE_APK_BUNDLED_IMAGES=true VITE_BASE_PATH=/ vite build",
+    "bundle:apk-images": "node scripts/bundle-apk-images.mjs --out=dist/bundled-cards",
     "start": "node server.ts",
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",

@@ -30,7 +30,8 @@ interface SetTrackerViewProps {
   onSetPortfolioQuantity: (
     variant: CardVariant,
     nextQuantity: number,
-    edition: CardEdition
+    edition: CardEdition,
+    editionScoped?: boolean
   ) => void;
   onToggleWishlist: (variant: CardVariant, edition: CardEdition) => void;
   onWishlistAllMissing?: (
@@ -576,7 +577,8 @@ export function SetTrackerView({
                                   onSetPortfolioQuantity(
                                     variant,
                                     Math.max(0, ownedQty - 1),
-                                    actionEdition
+                                    actionEdition,
+                                    editionScope !== 'all'
                                   )
                                 }
                                 className="flex h-6 w-5 items-center justify-center hover:bg-emerald-500/20 cursor-pointer"
@@ -592,7 +594,12 @@ export function SetTrackerView({
                                 aria-label="Increase copy"
                                 onClick={() => {
                                   if (!canAdd) return;
-                                  onSetPortfolioQuantity(variant, ownedQty + 1, actionEdition);
+                                  onSetPortfolioQuantity(
+                                    variant,
+                                    ownedQty + 1,
+                                    actionEdition,
+                                    editionScope !== 'all'
+                                  );
                                 }}
                                 className="flex h-6 w-5 items-center justify-center hover:bg-emerald-500/20 disabled:opacity-40 cursor-pointer"
                               >
@@ -605,7 +612,12 @@ export function SetTrackerView({
                               disabled={!canAdd}
                               onClick={() => {
                                 if (!canAdd) return;
-                                onSetPortfolioQuantity(variant, 1, actionEdition);
+                                onSetPortfolioQuantity(
+                                  variant,
+                                  1,
+                                  actionEdition,
+                                  editionScope !== 'all'
+                                );
                               }}
                               className={`inline-flex items-center gap-0.5 rounded px-2 py-1 text-[10px] font-semibold transition-colors ${
                                 canAdd

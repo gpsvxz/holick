@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowDown,
   ArrowRightLeft,
@@ -14,8 +15,6 @@ import {
   Copy,
   Dices,
   Download,
-  Eye,
-  EyeOff,
   FileSpreadsheet,
   Folder,
   FolderInput,
@@ -24,6 +23,7 @@ import {
   Grid3x3,
   GripVertical,
   Heart,
+  Info,
   Layers,
   LayoutGrid,
   LayoutList,
@@ -94,6 +94,7 @@ import {
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
 import { DeckInspectorModal } from './DeckInspectorModal';
+import { FOLDER_TOOLTIPS, HelpTooltip } from './HelpTooltip';
 import { NumericInput } from './NumericInput';
 import { PortfolioMoveModal } from './PortfolioMoveModal';
 import { StapleImportModal, type StapleImportEntry } from './StapleImportModal';
@@ -383,10 +384,46 @@ export function PortfolioView({
     selectedFolderId === 'all' ? 'all' : activeFolder?.id || DEFAULT_FOLDER_ID;
   const isSoldFolder = effectiveFolderId === SOLD_FOLDER_ID;
   const isStaplesFolder = effectiveFolderId === STAPLES_FOLDER_ID;
+  const isProxyFolder = Boolean(
+    activeFolder?.excludeFromValuation && !isSoldFolder && !isStaplesFolder
+  );
   const isPileMode = activeFolder ? Boolean(activeFolder.isPile) : true;
   const activeCardSortMode: PortfolioCardSortMode = activeFolder
     ? activeFolder.cardSortMode || 'number-rarity'
     : allFoldersSortMode;
+
+  const proxyBtnRef = useRef<HTMLButtonElement>(null);
+  const [proxyTooltipOpen, setProxyTooltipOpen] = useState(false);
+  const [proxyTooltipCoords, setProxyTooltipCoords] = useState<{
+    top: number;
+    left: number;
+    placement: 'top' | 'bottom';
+  }>({ top: 0, left: 0, placement: 'top' });
+
+  useEffect(() => {
+    if (!proxyTooltipOpen || !proxyBtnRef.current) return;
+    const updatePosition = () => {
+      if (!proxyBtnRef.current) return;
+      const rect = proxyBtnRef.current.getBoundingClientRect();
+      const showBelow = rect.top < 110;
+      const clampedLeft = Math.min(
+        Math.max(rect.left + rect.width / 2, 144),
+        window.innerWidth - 144
+      );
+      setProxyTooltipCoords({
+        top: showBelow ? rect.bottom + 8 : rect.top - 8,
+        left: clampedLeft,
+        placement: showBelow ? 'bottom' : 'top',
+      });
+    };
+    updatePosition();
+    window.addEventListener('scroll', updatePosition, true);
+    window.addEventListener('resize', updatePosition);
+    return () => {
+      window.removeEventListener('scroll', updatePosition, true);
+      window.removeEventListener('resize', updatePosition);
+    };
+  }, [proxyTooltipOpen]);
 
   const folderTreeNodes = useMemo(() => buildFolderTree(folders), [folders]);
   const visibleTreeRows = useMemo(
@@ -564,6 +601,7 @@ export function PortfolioView({
       let totalOwnedValueIdr = 0;
       let totalWishlistCopies = 0;
       for (const id of scopeIds) {
+        if (id !== f.id && excludedValuationFolderIds.has(id)) continue;
         const st = folderStats.get(id);
         if (!st) continue;
         totalOwnedCopies += st.ownedCopies;
@@ -578,7 +616,7 @@ export function PortfolioView({
       });
     }
     return map;
-  }, [folders, folderStats]);
+  }, [folders, folderStats, excludedValuationFolderIds]);
 
   const folderCopyCounts = useMemo(() => {
     const map = new Map<string, number>();
@@ -590,14 +628,14 @@ export function PortfolioView({
 
   const validFolderIdsSet = useMemo(() => new Set(folders.map((f) => f.id)), [folders]);
 
-  // Enrich owned rows for current scope (All Active Folders excludes Sold & Support Staples so totals stay accurate)
+  // Enrich owned rows for current scope (All Active Folders excludes Sold, Support Staples & Proxy folders so owned counts/totals stay accurate)
   const ownedRows: EnrichedOwnedRow[] = useMemo(() => {
     const q = search.trim().toLowerCase();
     const list = portfolio
       .filter((item) => {
         const fid = validFolderIdsSet.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
         if (effectiveFolderId === 'all') {
-          if (fid === SOLD_FOLDER_ID || fid === STAPLES_FOLDER_ID) return false;
+          if (excludedValuationFolderIds.has(fid)) return false;
         } else if (!scopedFolderIds.has(fid)) {
           return false;
         }
@@ -692,6 +730,7 @@ export function PortfolioView({
     rates,
     folderNameMap,
     activeCardSortMode,
+    excludedValuationFolderIds,
   ]);
 
   // Enrich wishlisted rows belonging to current folder (or all active folders / nested subfolders)
@@ -773,7 +812,7 @@ export function PortfolioView({
 
     for (const item of portfolio) {
       const fid = validFolderIdsSet.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
-      if (fid === SOLD_FOLDER_ID || fid === STAPLES_FOLDER_ID) continue;
+      if (excludedValuationFolderIds.has(fid)) continue;
       if (effectiveFolderId !== 'all' && scopedFolderIds.has(fid)) continue;
       const qty = Math.max(0, Math.round(item.quantity || 0));
       if (qty <= 0) continue;
@@ -805,7 +844,15 @@ export function PortfolioView({
     }
 
     return { exactByVariantEdition, anyByVariant, byCardNumber };
-  }, [portfolio, validFolderIdsSet, effectiveFolderId, scopedFolderIds, variantMap, folderNameMap]);
+  }, [
+    portfolio,
+    validFolderIdsSet,
+    effectiveFolderId,
+    scopedFolderIds,
+    variantMap,
+    folderNameMap,
+    excludedValuationFolderIds,
+  ]);
 
   const getWishlistGapMatch = (w: EnrichedWishlistRow) => {
     if (effectiveFolderId === 'all' || isSoldFolder || isStaplesFolder) return null;
@@ -948,19 +995,19 @@ export function PortfolioView({
     [ownedRows, folderWishlistRows]
   );
 
-  // Totals & Deck Readiness counts (Support Staples never counts toward portfolio totals or counts)
-  // In All Active Folders, also skips valuation for custom folders marked excludeFromValuation.
+  // Totals & Deck Readiness counts (Support Staples & Proxy folders never count toward owned cards or portfolio value)
   const totals = useMemo(() => {
     let marketIdr = 0;
     let costIdr = 0;
     let copies = 0;
     let templateCopies = 0;
     let templateReferenceIdr = 0;
+    let proxyCopies = 0;
+    let proxyReferenceIdr = 0;
     let jpValueIdr = 0;
     let enValueIdr = 0;
     let totalJpy = 0;
     let totalUsd = 0;
-    let excludedCopies = 0;
 
     const ownedByCategory: Record<CardCategory, number> = {
       oshi: 0,
@@ -982,14 +1029,18 @@ export function PortfolioView({
         ownedByCategory[row.variant.cardType] += row.item.quantity;
         continue;
       }
-      copies += row.item.quantity;
-      ownedByCategory[row.variant.cardType] += row.item.quantity;
-      const isExcludedInAllView =
-        effectiveFolderId === 'all' && excludedValuationFolderIds.has(row.item.folderId);
-      if (isExcludedInAllView) {
-        excludedCopies += row.item.quantity;
+      const isRowProxy =
+        isProxyFolder ||
+        (row.item.folderId !== SOLD_FOLDER_ID &&
+          excludedValuationFolderIds.has(row.item.folderId));
+      if (isRowProxy) {
+        proxyCopies += row.item.quantity;
+        proxyReferenceIdr += row.totalMarketIdr;
+        ownedByCategory[row.variant.cardType] += row.item.quantity;
         continue;
       }
+      copies += row.item.quantity;
+      ownedByCategory[row.variant.cardType] += row.item.quantity;
       marketIdr += row.totalMarketIdr;
       costIdr += row.totalCostIdr;
       if (row.item.edition === 'JP') jpValueIdr += row.totalMarketIdr;
@@ -1017,7 +1068,8 @@ export function PortfolioView({
       copies,
       templateCopies,
       templateReferenceIdr,
-      excludedCopies,
+      proxyCopies,
+      proxyReferenceIdr,
       unique: ownedRows.length,
       jpValueIdr,
       enValueIdr,
@@ -1032,21 +1084,19 @@ export function PortfolioView({
   }, [
     ownedRows,
     folderWishlistRows,
-    effectiveFolderId,
     excludedValuationFolderIds,
     isStaplesFolder,
+    isProxyFolder,
   ]);
 
-  // Active folders summary (excludes Sold & Support Staples completely; skips valuation for excludeFromValuation folders)
+  // Active folders summary (excludes Sold, Support Staples & Proxy folders completely from counts & value)
   const allActiveSummary = useMemo(() => {
     let copies = 0;
     let valueIdr = 0;
     for (const [fid, stat] of folderStats.entries()) {
-      if (fid === SOLD_FOLDER_ID || fid === STAPLES_FOLDER_ID) continue;
+      if (excludedValuationFolderIds.has(fid)) continue;
       copies += stat.ownedCopies;
-      if (!excludedValuationFolderIds.has(fid)) {
-        valueIdr += stat.ownedValueIdr;
-      }
+      valueIdr += stat.ownedValueIdr;
     }
     return { copies, valueIdr };
   }, [folderStats, excludedValuationFolderIds]);
@@ -1508,6 +1558,8 @@ export function PortfolioView({
           ? 'Sold'
           : r.item.folderId === STAPLES_FOLDER_ID
           ? 'Staple Template'
+          : f?.excludeFromValuation
+          ? 'Proxy'
           : 'Owned',
         `"${folderLabel.replace(/"/g, '""')}"`,
         f?.isPile ? 'Pile' : 'Deck',
@@ -3092,21 +3144,23 @@ export function PortfolioView({
 
             {/* Folder List */}
             <div className="divide-y divide-slate-100 dark:divide-slate-800/70">
-              <button
-                type="button"
-                onClick={() => {
-                  setSelectedFolderId('all');
-                  setWishlistPickerOpen(false);
-                  setQuickAddOpen(false);
-                  setMobileFoldersOpen(false);
-                }}
-                className={`flex w-full items-center justify-between gap-2 px-4 py-3 text-left transition-colors cursor-pointer ${
+              <div
+                className={`flex w-full items-center justify-between gap-2 px-4 py-3 transition-colors ${
                   effectiveFolderId === 'all'
                     ? 'bg-sky-50 dark:bg-sky-500/10 text-slate-950 dark:text-white'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
                 }`}
               >
-                <div className="flex items-center gap-2.5 min-w-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSelectedFolderId('all');
+                    setWishlistPickerOpen(false);
+                    setQuickAddOpen(false);
+                    setMobileFoldersOpen(false);
+                  }}
+                  className="flex flex-1 items-center gap-2.5 min-w-0 text-left cursor-pointer"
+                >
                   <FolderOpen
                     className={`h-4 w-4 shrink-0 ${
                       effectiveFolderId === 'all'
@@ -3114,17 +3168,24 @@ export function PortfolioView({
                         : 'text-slate-400'
                     }`}
                   />
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">All Active Folders</div>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1">
+                      <span className="text-xs font-semibold truncate">All Active Folders</span>
+                      <HelpTooltip
+                        text={FOLDER_TOOLTIPS.allActive}
+                        label="About All Active Folders"
+                        iconClassName="h-3 w-3"
+                      />
+                    </div>
                     <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                      {allActiveSummary.copies} owned · excl. Sold &amp; Staples
+                      {allActiveSummary.copies} owned · excl. Sold, Staples &amp; Proxy
                     </div>
                   </div>
-                </div>
+                </button>
                 <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
                   {formatIdr(allActiveSummary.valueIdr, true)}
                 </span>
-              </button>
+              </div>
 
               {visibleTreeRows.map(({ folder, depth, hasChildren }) => {
                 const stat = folderStats.get(folder.id) || {
@@ -3143,6 +3204,7 @@ export function PortfolioView({
                 const isUnfoldered = folder.id === DEFAULT_FOLDER_ID;
                 const isSold = folder.id === SOLD_FOLDER_ID;
                 const isStaples = folder.id === STAPLES_FOLDER_ID;
+                const isProxy = Boolean(folder.excludeFromValuation && !isSold && !isStaples);
                 const isCustom = !isDefaultFolderId(folder.id);
                 const isCollapsed = collapsedFolderIds.has(folder.id);
                 const isDragOver =
@@ -3190,14 +3252,10 @@ export function PortfolioView({
                         ? isSelected
                           ? 'border-l-4 border-l-amber-500 bg-amber-100/80 dark:bg-amber-500/20 text-slate-950 dark:text-white'
                           : 'border-l-4 border-l-amber-500/80 bg-amber-50/70 dark:bg-amber-500/10 text-amber-950 dark:text-amber-100 hover:bg-amber-100/70 dark:hover:bg-amber-500/15'
-                        : isStaples
+                        : isStaples || isSold || isProxy
                         ? isSelected
-                          ? 'border-l-4 border-l-indigo-500 bg-indigo-100/80 dark:bg-indigo-500/20 text-slate-950 dark:text-white'
-                          : 'border-l-4 border-l-indigo-500/80 bg-indigo-50/70 dark:bg-indigo-500/10 text-indigo-950 dark:text-indigo-100 hover:bg-indigo-100/70 dark:hover:bg-indigo-500/15'
-                        : isSold
-                        ? isSelected
-                          ? 'border-l-4 border-l-emerald-500 bg-emerald-100/80 dark:bg-emerald-500/20 text-slate-950 dark:text-white'
-                          : 'border-l-4 border-l-emerald-500/80 bg-emerald-50/70 dark:bg-emerald-500/10 text-emerald-950 dark:text-emerald-100 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/15'
+                          ? 'border-l-4 border-l-violet-500 bg-violet-100/80 dark:bg-violet-500/20 text-slate-950 dark:text-white'
+                          : 'border-l-4 border-l-violet-500/70 bg-violet-50/50 dark:bg-violet-500/10 text-slate-800 dark:text-slate-100 hover:bg-violet-100/60 dark:hover:bg-violet-500/15'
                         : isSelected
                         ? 'bg-sky-50 dark:bg-sky-500/10 text-slate-950 dark:text-white'
                         : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/40'
@@ -3221,78 +3279,96 @@ export function PortfolioView({
                         <GripVertical className="h-3.5 w-3.5 shrink-0 text-slate-300 dark:text-slate-600 cursor-grab" />
                       ) : null}
 
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedFolderId(folder.id);
-                          setWishlistPickerOpen(false);
-                          setQuickAddOpen(false);
-                          setRenamingFolderId(null);
-                          setMobileFoldersOpen(false);
-                        }}
-                        className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        {renderFolderIcon(folder, isSelected)}
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center gap-1 min-w-0">
-                            <span className="text-xs font-bold truncate">{folder.name}</span>
-                            {isUnfoldered && (
-                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300 shrink-0">
-                                Default
-                              </span>
-                            )}
-                            {isStaples && (
-                              <span className="rounded bg-indigo-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-indigo-800 dark:text-indigo-300 shrink-0">
-                                Staples
-                              </span>
-                            )}
-                            {isSold && (
-                              <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-emerald-800 dark:text-emerald-300 shrink-0">
-                                Sold
-                              </span>
-                            )}
-                            {folder.excludeFromValuation && !isSold && !isStaples && (
-                              <span
-                                title="Excluded from portfolio totals"
-                                className="rounded bg-slate-500/20 px-1 py-0.5 text-[9px] font-bold uppercase text-slate-600 dark:text-slate-300 shrink-0"
-                              >
-                                Excl.
-                              </span>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                            <span>
-                              {stat.ownedCopies}
-                              {rollup.nestedOwnedCopies > 0
-                                ? ` (+${rollup.nestedOwnedCopies})`
-                                : ''}
-                              {isSold ? ' sold' : isStaples ? ' template' : ''}
-                            </span>
-                            {rollup.totalWishlistCopies > 0 && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-rose-500 dark:text-rose-400">
-                                  +{rollup.totalWishlistCopies}w
+                      <div className="flex items-center gap-2 min-w-0 flex-1">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedFolderId(folder.id);
+                            setWishlistPickerOpen(false);
+                            setQuickAddOpen(false);
+                            setRenamingFolderId(null);
+                            setMobileFoldersOpen(false);
+                          }}
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left cursor-pointer"
+                        >
+                          {renderFolderIcon(folder, isSelected)}
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1 min-w-0">
+                              <span className="text-xs font-bold truncate">{folder.name}</span>
+                              {isUnfoldered && (
+                                <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300 shrink-0">
+                                  Default
                                 </span>
-                              </>
-                            )}
-                            <span aria-hidden="true">·</span>
-                            <span
-                              className={
-                                isSold
-                                  ? 'text-emerald-600 dark:text-emerald-400'
+                              )}
+                              {isStaples && (
+                                <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300 shrink-0">
+                                  Staples
+                                </span>
+                              )}
+                              {isSold && (
+                                <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300 shrink-0">
+                                  Sold
+                                </span>
+                              )}
+                              {isProxy && (
+                                <span className="rounded bg-violet-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wide text-violet-800 dark:text-violet-300 shrink-0">
+                                  Proxy
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                              <span>
+                                {stat.ownedCopies}
+                                {rollup.nestedOwnedCopies > 0
+                                  ? ` (+${rollup.nestedOwnedCopies})`
+                                  : ''}
+                                {isSold
+                                  ? ' sold'
                                   : isStaples
-                                  ? 'text-indigo-600 dark:text-indigo-400'
-                                  : folder.isPile
-                                  ? 'text-amber-600 dark:text-amber-400'
-                                  : 'text-sky-600 dark:text-sky-400'
-                              }
-                            >
-                              {folder.isPile ? 'Pile' : 'Deck'}
-                            </span>
+                                  ? ' template'
+                                  : isProxy
+                                  ? ' proxy'
+                                  : ''}
+                              </span>
+                              {rollup.totalWishlistCopies > 0 && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="text-rose-500 dark:text-rose-400">
+                                    +{rollup.totalWishlistCopies}w
+                                  </span>
+                                </>
+                              )}
+                              <span aria-hidden="true">·</span>
+                              <span
+                                className={
+                                  isSold || isStaples || isProxy
+                                    ? 'text-violet-600 dark:text-violet-400'
+                                    : folder.isPile
+                                    ? 'text-amber-600 dark:text-amber-400'
+                                    : 'text-sky-600 dark:text-sky-400'
+                                }
+                              >
+                                {folder.isPile ? 'Pile' : 'Deck'}
+                              </span>
+                            </div>
                           </div>
-                        </div>
-                      </button>
+                        </button>
+                        {(isUnfoldered || isStaples || isSold || isProxy) && (
+                          <HelpTooltip
+                            text={
+                              isUnfoldered
+                                ? FOLDER_TOOLTIPS.unfoldered
+                                : isStaples
+                                ? FOLDER_TOOLTIPS.staples
+                                : isSold
+                                ? FOLDER_TOOLTIPS.sold
+                                : FOLDER_TOOLTIPS.proxy
+                            }
+                            label={`About ${folder.name}`}
+                            iconClassName="h-3 w-3"
+                          />
+                        )}
+                      </div>
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
@@ -3335,10 +3411,12 @@ export function PortfolioView({
                         className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
                           isStaples
                             ? 'text-indigo-600 dark:text-indigo-400'
+                            : isProxy
+                            ? 'text-violet-600 dark:text-violet-400'
                             : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
-                        {isStaples
+                        {isStaples || isProxy
                           ? 'Not counted'
                           : formatIdr(rollup.totalOwnedValueIdr, true)}
                       </span>
@@ -3361,6 +3439,8 @@ export function PortfolioView({
                 ? 'border-indigo-400/60 dark:border-indigo-500/40 border-l-4 border-l-indigo-500 bg-indigo-50/40 dark:bg-[#111827]'
                 : isSoldFolder
                 ? 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/40 dark:bg-[#111827]'
+                : isProxyFolder
+                ? 'border-violet-400/60 dark:border-violet-500/40 border-l-4 border-l-violet-500 bg-violet-50/30 dark:bg-[#111827]'
                 : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
             }`}
           >
@@ -3482,9 +3562,31 @@ export function PortfolioView({
                           ))}
                         </select>
                       ) : (
-                        <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white truncate">
-                          {activeFolder ? activeFolder.name : 'All Active Folders'}
-                        </h2>
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <h2 className="font-display text-lg font-bold text-slate-950 dark:text-white truncate">
+                            {activeFolder ? activeFolder.name : 'All Active Folders'}
+                          </h2>
+                          {(effectiveFolderId === 'all' ||
+                            activeFolder?.id === DEFAULT_FOLDER_ID ||
+                            isStaplesFolder ||
+                            isSoldFolder ||
+                            isProxyFolder) && (
+                            <HelpTooltip
+                              text={
+                                effectiveFolderId === 'all'
+                                  ? FOLDER_TOOLTIPS.allActive
+                                  : activeFolder?.id === DEFAULT_FOLDER_ID
+                                  ? FOLDER_TOOLTIPS.unfoldered
+                                  : isStaplesFolder
+                                  ? FOLDER_TOOLTIPS.staples
+                                  : isSoldFolder
+                                  ? FOLDER_TOOLTIPS.sold
+                                  : FOLDER_TOOLTIPS.proxy
+                              }
+                              label={`About ${activeFolder ? activeFolder.name : 'All Active Folders'}`}
+                            />
+                          )}
+                        </div>
                       )}
                       {activeFolder && !isDefaultFolderId(activeFolder.id) && (
                         <div className="flex items-center gap-1">
@@ -3530,11 +3632,13 @@ export function PortfolioView({
                       ? 'Sold cards archive — excluded from active collection value on Overview and WTS suggestions'
                       : isStaplesFolder
                       ? 'Support Staples — reusable template core (never counted toward portfolio cards or value)'
+                      : isProxyFolder
+                      ? 'Proxy Folder — cards do not count as owned, are excluded from portfolio prices, and do not appear as owned in Market Catalog'
                       : activeFolder
                       ? activeFolder.isPile
                         ? 'Pile of Cards — freeform stack with Grid, Binder, Compact, List, and Table views'
                         : 'Deck Mode — separated into collapsible Oshi, Holomem, Support, and Cheer sections'
-                      : 'Combined active valuation across every included collection folder (excludes Sold, Support Staples & excluded folders)'}
+                      : 'Combined active valuation across every collection folder (excludes Sold, Support Staples & Proxy folders)'}
                   </p>
                 </div>
               </div>
@@ -3592,29 +3696,56 @@ export function PortfolioView({
                   )}
 
                   {!isSoldFolder && !isStaplesFolder && (
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onUpdateFolder(activeFolder.id, {
-                          excludeFromValuation: !activeFolder.excludeFromValuation,
-                        })
-                      }
-                      title="Toggle whether this folder counts toward total portfolio valuation"
-                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                        activeFolder.excludeFromValuation
-                          ? 'border-amber-500/60 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-slate-400'
-                      }`}
-                    >
-                      {activeFolder.excludeFromValuation ? (
-                        <EyeOff className="h-3.5 w-3.5" />
-                      ) : (
-                        <Eye className="h-3.5 w-3.5" />
-                      )}
-                      <span>
-                        {activeFolder.excludeFromValuation ? 'Excluded from Total' : 'Included in Total'}
-                      </span>
-                    </button>
+                    <>
+                      <button
+                        ref={proxyBtnRef}
+                        type="button"
+                        aria-pressed={Boolean(activeFolder.excludeFromValuation)}
+                        onClick={() =>
+                          onUpdateFolder(activeFolder.id, {
+                            excludeFromValuation: !activeFolder.excludeFromValuation,
+                          })
+                        }
+                        onMouseEnter={() => setProxyTooltipOpen(true)}
+                        onMouseLeave={() => setProxyTooltipOpen(false)}
+                        onFocus={() => setProxyTooltipOpen(true)}
+                        onBlur={() => setProxyTooltipOpen(false)}
+                        title={FOLDER_TOOLTIPS.proxy}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                          activeFolder.excludeFromValuation
+                            ? 'border-violet-500 bg-violet-500/15 text-violet-700 dark:text-violet-300'
+                            : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-700 dark:text-slate-200 hover:border-violet-400 hover:text-violet-600 dark:hover:text-violet-300'
+                        }`}
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                        <span>{activeFolder.excludeFromValuation ? 'Proxy: On' : 'Proxy'}</span>
+                        <Info className="h-3.5 w-3.5 opacity-75" />
+                      </button>
+                      {proxyTooltipOpen &&
+                        typeof document !== 'undefined' &&
+                        createPortal(
+                          <div
+                            role="tooltip"
+                            style={{
+                              top: proxyTooltipCoords.top,
+                              left: proxyTooltipCoords.left,
+                              transform:
+                                proxyTooltipCoords.placement === 'top'
+                                  ? 'translate(-50%, -100%)'
+                                  : 'translate(-50%, 0)',
+                            }}
+                            className="pointer-events-none fixed z-[100] w-68 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-900 dark:bg-slate-800 px-3 py-2 text-[11px] font-normal leading-relaxed text-slate-100 shadow-xl"
+                          >
+                            <div className="font-semibold text-violet-300 mb-0.5">
+                              {activeFolder.excludeFromValuation
+                                ? 'Proxy Mode Active (Click to turn off)'
+                                : 'Mark Folder as Proxy'}
+                            </div>
+                            {FOLDER_TOOLTIPS.proxy}
+                          </div>,
+                          document.body
+                        )}
+                    </>
                   )}
 
                   {!isSoldFolder && !isStaplesFolder && (
@@ -4066,6 +4197,8 @@ export function PortfolioView({
                     ? 'Sold Summary'
                     : isStaplesFolder
                     ? 'Support Staples Template'
+                    : isProxyFolder
+                    ? 'Proxy Folder Summary'
                     : 'Valuation Summary'}
                 </span>
                 {isStaplesFolder && (
@@ -4073,14 +4206,9 @@ export function PortfolioView({
                     Not counted in Portfolio (0 copies · Rp 0)
                   </span>
                 )}
-                {activeFolder?.excludeFromValuation && !isSoldFolder && !isStaplesFolder && (
-                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300">
-                    Excluded from Total
-                  </span>
-                )}
-                {effectiveFolderId === 'all' && totals.excludedCopies > 0 && (
-                  <span className="font-mono text-[11px] text-amber-600 dark:text-amber-400">
-                    ({totals.excludedCopies} copies excluded)
+                {isProxyFolder && (
+                  <span className="rounded bg-violet-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-violet-700 dark:text-violet-300">
+                    Proxy — Not counted in Portfolio or Market (0 owned · Rp 0)
                   </span>
                 )}
                 {summaryCollapsed && (
@@ -4088,6 +4216,11 @@ export function PortfolioView({
                     {isStaplesFolder
                       ? `Rp 0 portfolio · ${totals.templateCopies} staple template (Ref ${formatIdr(
                           totals.templateReferenceIdr,
+                          true
+                        )})`
+                      : isProxyFolder
+                      ? `Rp 0 portfolio · ${totals.proxyCopies} proxy (Ref ${formatIdr(
+                          totals.proxyReferenceIdr,
                           true
                         )})`
                       : `${formatIdr(totals.marketIdr)} · ${totals.copies} ${
@@ -4116,7 +4249,7 @@ export function PortfolioView({
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     {isSoldFolder
                       ? 'Sold Market Reference (IDR)'
-                      : isStaplesFolder
+                      : isStaplesFolder || isProxyFolder
                       ? 'Portfolio Value (IDR)'
                       : 'Owned Value (IDR)'}
                   </div>
@@ -4126,6 +4259,8 @@ export function PortfolioView({
                   <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                     {isStaplesFolder
                       ? `Ref value: ${formatIdr(totals.templateReferenceIdr, true)} (not added)`
+                      : isProxyFolder
+                      ? `Ref value: ${formatIdr(totals.proxyReferenceIdr, true)} (proxy)`
                       : `JP ${formatIdr(totals.jpValueIdr, true)} · EN ${formatIdr(totals.enValueIdr, true)}`}
                   </div>
                 </div>
@@ -4136,6 +4271,8 @@ export function PortfolioView({
                       ? 'Market vs Cost Basis'
                       : isStaplesFolder
                       ? 'Template Valuation Impact'
+                      : isProxyFolder
+                      ? 'Portfolio & Market Impact'
                       : 'Unrealized P&L'}
                   </div>
                   <div
@@ -4149,11 +4286,15 @@ export function PortfolioView({
                   >
                     {isStaplesFolder
                       ? 'Excluded'
+                      : isProxyFolder
+                      ? 'Proxy'
                       : `${totals.pnlIdr > 0 ? '+' : ''}${formatIdr(totals.pnlIdr)}`}
                   </div>
                   <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                     {isStaplesFolder
                       ? 'Staples count only when imported to a deck'
+                      : isProxyFolder
+                      ? 'Not counted as owned or shown in Market Catalog'
                       : totals.costIdr > 0
                       ? `${totals.pnlPct >= 0 ? '+' : ''}${totals.pnlPct.toFixed(1)}% vs ${formatIdr(totals.costIdr, true)}`
                       : 'Track cost in Table view'}
@@ -4164,12 +4305,12 @@ export function PortfolioView({
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     {isSoldFolder
                       ? 'Sold Cards Count'
-                      : isStaplesFolder
+                      : isStaplesFolder || isProxyFolder
                       ? 'Portfolio Count'
                       : 'Deck / Folder Count'}
                   </div>
                   <div className="mt-1.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
-                    {isStaplesFolder
+                    {isStaplesFolder || isProxyFolder
                       ? '0 counted'
                       : `${totals.copies.toLocaleString()} ${isSoldFolder ? 'sold' : 'owned'}`}
                   </div>
@@ -4177,6 +4318,10 @@ export function PortfolioView({
                     {isStaplesFolder
                       ? `${totals.templateCopies} staple template cop${
                           totals.templateCopies === 1 ? 'y' : 'ies'
+                        }`
+                      : isProxyFolder
+                      ? `${totals.proxyCopies} proxy cop${
+                          totals.proxyCopies === 1 ? 'y' : 'ies'
                         }`
                       : isSoldFolder
                       ? `${totals.unique} unique variant${totals.unique === 1 ? '' : 's'}`
@@ -4621,6 +4766,8 @@ export function PortfolioView({
                                     ? 'text-emerald-600 dark:text-emerald-400'
                                     : isStaplesFolder
                                     ? 'text-indigo-600 dark:text-indigo-400'
+                                    : isProxyFolder
+                                    ? 'text-violet-600 dark:text-violet-400'
                                     : 'text-amber-600 dark:text-amber-400'
                                 }`}
                               >
@@ -4628,11 +4775,15 @@ export function PortfolioView({
                                   ? 'Sold Cards Stack'
                                   : isStaplesFolder
                                   ? 'Support Staples Template (Not Counted)'
+                                  : isProxyFolder
+                                  ? 'Proxy Cards Stack (Not Counted)'
                                   : 'Pile of Cards Stack'}
                               </div>
                               <div className="font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-white">
                                 {isStaplesFolder
                                   ? `${totals.templateCopies} staple template · Rp 0 portfolio`
+                                  : isProxyFolder
+                                  ? `${totals.proxyCopies} proxy · Rp 0 portfolio`
                                   : `${totals.copies} ${isSoldFolder ? 'sold' : 'owned'} · ${formatIdr(
                                       totals.marketIdr
                                     )}`}
@@ -4640,6 +4791,8 @@ export function PortfolioView({
                               <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                                 {isStaplesFolder
                                   ? `Ref market value: ${formatIdr(totals.templateReferenceIdr)} (excluded from totals)`
+                                  : isProxyFolder
+                                  ? `Ref market value: ${formatIdr(totals.proxyReferenceIdr)} (excluded from owned & totals)`
                                   : `JP ${formatJpy(totals.totalJpy)} · US ${formatUsd(totals.totalUsd)}`}
                               </div>
                             </div>

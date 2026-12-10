@@ -7,3 +7,7 @@ coverage/
 .env*
 !.env.example
 firebase-applet-config.json
+android/
+bundled-cards/
+Holick.apk
+release_notes.md

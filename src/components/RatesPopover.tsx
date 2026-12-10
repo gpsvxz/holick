@@ -12,11 +12,15 @@ import {
   KeyRound,
   LogIn,
   LogOut,
+  Maximize2,
+  Minimize2,
   Moon,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   Signal,
   Smartphone,
+  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -52,6 +56,7 @@ interface RatesPopoverProps {
   stats: MarketStats | null;
   refreshing: boolean;
   onRefreshMarket: () => void;
+  onUpdateForNewCards: () => Promise<{ ok: boolean; message: string }>;
   // Firebase Auth & Capacity Props
   authUser: AuthUserInfo | null;
   accountStatus: CloudAccountStatus;
@@ -90,6 +95,7 @@ interface RatesPopoverProps {
   onDeleteMyAccountPermanently: () => Promise<{ ok: boolean; warning?: string; error?: string }>;
   // Offline Image Cache Helper
   collectionImageUrls: string[];
+  allCatalogImageUrls: string[];
 }
 
 const JP_PRESETS = [95, 100, 105, 110, 115];
@@ -115,6 +121,7 @@ export function RatesPopover({
   stats,
   refreshing,
   onRefreshMarket,
+  onUpdateForNewCards,
   authUser,
   accountStatus,
   authError,
@@ -138,6 +145,7 @@ export function RatesPopover({
   deletingOwnAccount,
   onDeleteMyAccountPermanently,
   collectionImageUrls,
+  allCatalogImageUrls,
 }: RatesPopoverProps) {
   const [handleDraft, setHandleDraft] = useState<string>(collectorHandle);
   const [savingHandle, setSavingHandle] = useState(false);
@@ -145,6 +153,10 @@ export function RatesPopover({
   const [handleError, setHandleError] = useState<string | null>(null);
   const [backupMessage, setBackupMessage] = useState<{ ok: boolean; text: string } | null>(null);
   const [offlineNote, setOfflineNote] = useState<string | null>(null);
+  const [updatingNewCards, setUpdatingNewCards] = useState(false);
+  const [newCardsFeedback, setNewCardsFeedback] = useState<{ ok: boolean; text: string } | null>(
+    null
+  );
   const [showCreateLocalForm, setShowCreateLocalForm] = useState(false);
   const [localAcctHandle, setLocalAcctHandle] = useState('');
   const [localAcctStartFresh, setLocalAcctStartFresh] = useState(false);
@@ -169,11 +181,17 @@ export function RatesPopover({
     connectionInfo,
     imageLoadMode,
     imageQuality,
+    setImageQualityMode,
+    hasBundledImages,
+    bundledCount,
+    bundledTotalBytes,
     openNetworkModal,
     manualImageLoad,
     setManualImageLoad,
     cachedCount,
     cachedBytes,
+    hdCachedCount,
+    hdCachedBytes,
     bulkDownloadForOffline,
     cancelBulkDownload,
     bulkProgress,
@@ -181,6 +199,23 @@ export function RatesPopover({
   } = useImageCache();
 
   if (!open) return null;
+
+  const handleRunNewCardsUpdate = async () => {
+    if (updatingNewCards || refreshing) return;
+    setUpdatingNewCards(true);
+    setNewCardsFeedback(null);
+    try {
+      const res = await onUpdateForNewCards();
+      setNewCardsFeedback({ ok: res.ok, text: res.message });
+    } catch {
+      setNewCardsFeedback({
+        ok: false,
+        text: 'Could not check for new cards. Please verify your internet connection.',
+      });
+    } finally {
+      setUpdatingNewCards(false);
+    }
+  };
 
   const handleSaveHandle = async () => {
     const trimmed = handleDraft.trim();
@@ -781,19 +816,175 @@ export function RatesPopover({
             )}
           </section>
 
-          {/* Mobile App (PWA / APK Ready) & Offline Card Images */}
+          {/* Mobile App (PWA / APK Ready), HD Resolution & Offline Card Images */}
           <section className="space-y-3 rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#111827] p-4">
             <div className="flex items-center justify-between gap-2">
               <div className="flex items-center gap-2 text-sm font-semibold text-slate-950 dark:text-white">
                 <Smartphone className="h-4 w-4 text-sky-500" />
-                <span>Mobile App & Offline Images</span>
+                <span>Card Images &amp; App Data</span>
               </div>
               <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                {cachedCount} imgs · {formatBytes(cachedBytes)}
+                {cachedCount > 0 ? `${cachedCount} cached · ${formatBytes(cachedBytes)}` : 'No extra cache'}
               </span>
             </div>
 
             <PWAInstallButton />
+
+            {hasBundledImages && (
+              <div className="flex items-start gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 p-2.5 text-[11px] text-emerald-900 dark:text-emerald-200">
+                <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5" />
+                <div className="leading-relaxed">
+                  <strong>
+                    {bundledCount > 0
+                      ? `${bundledCount.toLocaleString()} compressed images (${formatBytes(bundledTotalBytes)})`
+                      : 'Compressed card images'}
+                  </strong>{' '}
+                  are built inside this APK. They work offline and remain intact even if you clear Android app storage or cache.
+                </div>
+              </div>
+            )}
+
+            {/* Image Resolution Selector */}
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-3 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Card Image Resolution
+                </span>
+                {hdCachedCount > 0 && (
+                  <span className="font-mono text-[10px] text-sky-600 dark:text-sky-400">
+                    {hdCachedCount.toLocaleString()} HD installed ({formatBytes(hdCachedBytes)})
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 rounded-lg bg-slate-100 dark:bg-slate-800/80 p-1">
+                <button
+                  type="button"
+                  onClick={() => setImageQualityMode('compressed')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 px-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    imageQuality === 'compressed'
+                      ? 'bg-white dark:bg-slate-700 text-emerald-700 dark:text-emerald-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <Minimize2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>{hasBundledImages ? 'Compressed (APK)' : 'Compressed'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setImageQualityMode('full')}
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-md py-1.5 px-2 text-xs font-semibold transition-colors cursor-pointer ${
+                    imageQuality === 'full'
+                      ? 'bg-white dark:bg-slate-700 text-sky-700 dark:text-sky-300 shadow-xs'
+                      : 'text-slate-600 dark:text-slate-400'
+                  }`}
+                >
+                  <Maximize2 className="h-3.5 w-3.5 shrink-0" />
+                  <span>High Res (HD)</span>
+                </button>
+              </div>
+
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
+                {imageQuality === 'compressed'
+                  ? hasBundledImages
+                    ? 'Using APK built-in compressed images (~7–11 KB/card, zero mobile data).'
+                    : 'Using ultra-compressed WebP artwork to save mobile data.'
+                  : hasBundledImages
+                    ? 'Showing installed or streamed High Resolution (HD) artwork, with built-in compressed fallback if offline.'
+                    : 'Showing full-resolution original card artwork.'}
+              </p>
+
+              {/* Install Higher Resolution (HD) Pack */}
+              {!bulkProgress.active && (
+                <div className="grid grid-cols-2 gap-2 pt-0.5">
+                  <button
+                    type="button"
+                    disabled={collectionImageUrls.length === 0}
+                    onClick={async () => {
+                      setOfflineNote(null);
+                      setImageQualityMode('full');
+                      const res = await bulkDownloadForOffline(
+                        collectionImageUrls,
+                        'HD My Cards',
+                        'full'
+                      );
+                      setOfflineNote(
+                        `Installed High Resolution (HD) for ${res.saved.toLocaleString()} collection card${res.saved === 1 ? '' : 's'}${
+                          res.failed > 0 ? ` (${res.failed} unavailable)` : ''
+                        }.`
+                      );
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 px-2.5 py-2 text-[11px] font-semibold text-white transition-colors cursor-pointer"
+                  >
+                    <ImageDown className="h-3.5 w-3.5 shrink-0" />
+                    <span>Install HD: Mine ({collectionImageUrls.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={allCatalogImageUrls.length === 0}
+                    onClick={async () => {
+                      setOfflineNote(null);
+                      setImageQualityMode('full');
+                      const res = await bulkDownloadForOffline(
+                        allCatalogImageUrls,
+                        'HD Full Catalog',
+                        'full'
+                      );
+                      setOfflineNote(
+                        `Installed High Resolution (HD) for ${res.saved.toLocaleString()} catalog card${res.saved === 1 ? '' : 's'}${
+                          res.failed > 0 ? ` (${res.failed} unavailable)` : ''
+                        }.`
+                      );
+                    }}
+                    className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/10 hover:bg-sky-500/20 disabled:opacity-40 px-2.5 py-2 text-[11px] font-semibold text-sky-700 dark:text-sky-300 transition-colors cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5 shrink-0" />
+                    <span>Install HD: All ({allCatalogImageUrls.length})</span>
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* Update for New Cards (Catalog + Missing Images) */}
+            <div className="rounded-lg border border-indigo-500/30 bg-indigo-500/5 dark:bg-indigo-500/10 p-3 space-y-2">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-white">
+                    <Sparkles className="h-3.5 w-3.5 text-indigo-500 shrink-0" />
+                    <span>New Cards &amp; Set Updates</span>
+                  </div>
+                  <p className="mt-0.5 text-[11px] text-slate-600 dark:text-slate-300 leading-snug">
+                    Fetch newly released Hololive OCG cards and download missing card artwork added after this build.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={updatingNewCards || refreshing || bulkProgress.active}
+                onClick={() => void handleRunNewCardsUpdate()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 shrink-0 ${updatingNewCards || refreshing ? 'animate-spin' : ''}`}
+                />
+                <span>
+                  {updatingNewCards || refreshing
+                    ? 'Checking & Updating Cards...'
+                    : 'Update for New Cards'}
+                </span>
+              </button>
+              {newCardsFeedback && (
+                <p
+                  className={`rounded-md border px-2.5 py-1.5 text-[11px] leading-snug ${
+                    newCardsFeedback.ok
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-200'
+                      : 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300'
+                  }`}
+                >
+                  {newCardsFeedback.text}
+                </p>
+              )}
+            </div>
 
             {/* Connection & Image Loading Mode */}
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-3 space-y-2">
@@ -801,14 +992,14 @@ export function RatesPopover({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
                     <Signal className="h-3.5 w-3.5 text-sky-500 shrink-0" />
-                    <span>Image & Data Mode</span>
+                    <span>Image &amp; Data Mode</span>
                   </div>
                   <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
                     {imageLoadMode === 'none'
                       ? 'No images at all (zero image traffic)'
                       : imageLoadMode === 'download-all'
-                        ? `Download all · ${imageQuality === 'compressed' ? 'Max compressed WebP' : 'Full scale'}`
-                        : `Stream on scroll · ${imageQuality === 'compressed' ? 'Max compressed WebP' : 'Full scale'}`}
+                        ? `Download all · ${imageQuality === 'compressed' ? 'Compressed WebP' : 'High Res (HD)'}`
+                        : `Stream on scroll · ${imageQuality === 'compressed' ? 'Compressed WebP' : 'High Res (HD)'}`}
                   </div>
                   <div className="mt-0.5 text-[10px] font-mono text-slate-400 dark:text-slate-500 truncate">
                     {connectionInfo.label}
@@ -833,7 +1024,7 @@ export function RatesPopover({
                   Manual Tap-to-Load Card Images
                 </div>
                 <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 leading-snug">
-                  Save mobile data by showing an individual Load Image button on each card until tapped (offline-cached images still show instantly).
+                  Save mobile data by showing an individual Load Image button on each card until tapped (built-in APK &amp; cached images still show instantly).
                 </div>
               </div>
               <input
@@ -874,40 +1065,50 @@ export function RatesPopover({
               </div>
             ) : (
               <div className="flex items-center gap-2">
+                {!hasBundledImages && (
+                  <button
+                    type="button"
+                    disabled={collectionImageUrls.length === 0}
+                    onClick={async () => {
+                      setOfflineNote(null);
+                      const res = await bulkDownloadForOffline(
+                        collectionImageUrls,
+                        'Portfolio & Wishlist'
+                      );
+                      setOfflineNote(
+                        `Saved ${res.saved} card image${res.saved === 1 ? '' : 's'} for offline viewing${
+                          res.failed > 0 ? ` (${res.failed} unavailable)` : ''
+                        }.`
+                      );
+                    }}
+                    className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors cursor-pointer"
+                  >
+                    <ImageDown className="h-3.5 w-3.5 shrink-0" />
+                    <span>Save My Cards ({collectionImageUrls.length})</span>
+                  </button>
+                )}
                 <button
                   type="button"
-                  disabled={collectionImageUrls.length === 0}
-                  onClick={async () => {
-                    setOfflineNote(null);
-                    const res = await bulkDownloadForOffline(
-                      collectionImageUrls,
-                      'Portfolio & Wishlist'
-                    );
-                    setOfflineNote(
-                      `Saved ${res.saved} card image${res.saved === 1 ? '' : 's'} for offline viewing${
-                        res.failed > 0 ? ` (${res.failed} unavailable)` : ''
-                      }.`
-                    );
-                  }}
-                  className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 px-3 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
-                >
-                  <ImageDown className="h-3.5 w-3.5 shrink-0" />
-                  <span>
-                    Save My Cards ({collectionImageUrls.length})
-                  </span>
-                </button>
-                <button
-                  type="button"
-                  disabled={cachedCount === 0}
+                  disabled={cachedCount === 0 && hdCachedCount === 0}
                   onClick={async () => {
                     await clearOfflineCache();
-                    setOfflineNote('Cleared offline card image cache.');
+                    setOfflineNote(
+                      hasBundledImages
+                        ? 'Cleared downloaded HD & extra image cache. Built-in APK compressed images remain intact.'
+                        : 'Cleared offline card image cache.'
+                    );
                   }}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors cursor-pointer"
-                  title="Clear offline card image cache"
+                  className={`inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 px-3 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-40 transition-colors cursor-pointer ${
+                    hasBundledImages ? 'w-full' : ''
+                  }`}
+                  title="Clear downloaded card image cache"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
-                  <span>Clear</span>
+                  <span>
+                    {hasBundledImages
+                      ? 'Clear Downloaded HD / Extra Cache'
+                      : 'Clear Cache'}
+                  </span>
                 </button>
               </div>
             )}
@@ -919,7 +1120,7 @@ export function RatesPopover({
             )}
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
-              Installable as a mobile home-screen app (PWA) and preconfigured for Android APK builds via Capacitor or Bubblewrap TWA.
+              Installable as a mobile home-screen app (PWA) and preconfigured for Android APK builds with built-in compressed artwork.
             </p>
           </section>
 
@@ -1131,15 +1332,24 @@ export function RatesPopover({
                 </span>
               </div>
             )}
-            <div className="flex items-center gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => void handleRunNewCardsUpdate()}
+                disabled={updatingNewCards || refreshing || bulkProgress.active}
+                className="flex flex-1 min-w-[140px] items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-2 text-xs font-semibold text-white disabled:opacity-50 transition-colors cursor-pointer"
+              >
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>{updatingNewCards ? 'Updating...' : 'Update for New Cards'}</span>
+              </button>
               <button
                 type="button"
                 onClick={onRefreshMarket}
-                disabled={refreshing}
-                className="flex flex-1 items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
+                disabled={refreshing || updatingNewCards}
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 dark:border-slate-700 px-3 py-2 text-xs font-semibold text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-50 transition-colors cursor-pointer"
               >
                 <RefreshCw className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`} />
-                <span>{refreshing ? 'Syncing Prices...' : 'Sync Market Prices'}</span>
+                <span>{refreshing ? 'Syncing...' : 'Sync Prices'}</span>
               </button>
               <button
                 type="button"

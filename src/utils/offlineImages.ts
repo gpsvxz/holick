@@ -14,6 +14,69 @@ const ALLOWED_IMAGE_PREFIXES = [
   'https://qrimpuff.github.io/hocg-fan-sim-assets/img_en/',
 ];
 
+const ASSETS_ORIGIN_PREFIX = 'https://qrimpuff.github.io/hocg-fan-sim-assets/';
+
+export interface BundledImageManifest {
+  version: number;
+  generatedAt: string;
+  count: number;
+  totalBytes: number;
+  paths: string[];
+}
+
+let bundledManifestPromise: Promise<BundledImageManifest | null> | null = null;
+
+export function isApkBundledBuild(): boolean {
+  return import.meta.env.VITE_APK_BUNDLED_IMAGES === 'true';
+}
+
+export function getBundledCardsBaseUrl(): string {
+  const base = import.meta.env.BASE_URL || '/';
+  return `${base.endsWith('/') ? base : `${base}/`}bundled-cards/`;
+}
+
+export function getBundledCardRelativePath(url: string | null | undefined): string | null {
+  if (!isAllowedCardImageUrl(url)) return null;
+  if (!url.startsWith(ASSETS_ORIGIN_PREFIX)) return null;
+  const rel = url.slice(ASSETS_ORIGIN_PREFIX.length);
+  if (!rel || rel.includes('..') || rel.startsWith('/')) return null;
+  if (!/^(img|img_en)\/[A-Za-z0-9_./%-]+$/.test(rel)) return null;
+  return rel;
+}
+
+export function getBundledCardAssetUrl(url: string | null | undefined): string | null {
+  const rel = getBundledCardRelativePath(url);
+  if (!rel) return null;
+  return `${getBundledCardsBaseUrl()}${rel}`;
+}
+
+export async function fetchBundledImageManifest(): Promise<BundledImageManifest | null> {
+  if (typeof window === 'undefined') return null;
+  if (bundledManifestPromise) return bundledManifestPromise;
+  bundledManifestPromise = (async () => {
+    try {
+      const resp = await fetch(`${getBundledCardsBaseUrl()}manifest.json`, {
+        cache: 'no-store',
+      });
+      if (!resp.ok) return null;
+      const ct = (resp.headers.get('content-type') || '').toLowerCase();
+      if (ct.includes('text/html')) return null;
+      const json = (await resp.json()) as Partial<BundledImageManifest>;
+      if (!Array.isArray(json.paths) || json.paths.length === 0) return null;
+      return {
+        version: typeof json.version === 'number' ? json.version : 1,
+        generatedAt: typeof json.generatedAt === 'string' ? json.generatedAt : '',
+        count: typeof json.count === 'number' ? json.count : json.paths.length,
+        totalBytes: typeof json.totalBytes === 'number' ? json.totalBytes : 0,
+        paths: json.paths,
+      };
+    } catch {
+      return null;
+    }
+  })();
+  return bundledManifestPromise;
+}
+
 export function isAllowedCardImageUrl(url: string | null | undefined): url is string {
   return (
     typeof url === 'string' &&
@@ -40,23 +103,58 @@ export function hasCacheStorage(): boolean {
   return typeof window !== 'undefined' && 'caches' in window;
 }
 
+async function compressBlobClientSide(blob: Blob): Promise<Blob> {
+  if (
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    typeof createImageBitmap !== 'function'
+  ) {
+    return blob;
+  }
+  let bitmap: ImageBitmap | null = null;
+  try {
+    bitmap = await createImageBitmap(blob);
+    const maxWidth = 260;
+    const scale = bitmap.width > maxWidth ? maxWidth / bitmap.width : 1;
+    const w = Math.max(1, Math.round(bitmap.width * scale));
+    const h = Math.max(1, Math.round(bitmap.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return blob;
+    ctx.drawImage(bitmap, 0, 0, w, h);
+    const compressed = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob(resolve, 'image/webp', 0.55)
+    );
+    if (compressed && compressed.size > 0 && compressed.size < blob.size) {
+      return compressed;
+    }
+    return blob;
+  } catch {
+    return blob;
+  } finally {
+    bitmap?.close?.();
+  }
+}
+
 /**
  * Fetch an image blob respecting selected quality.
- * - compressed: tries /api/card-image?quality=compressed when a backend is available, falling back to direct CORS fetch on static hosts (e.g. GitHub Pages).
+ * - compressed: tries /api/card-image?quality=compressed when a backend is available, falling back to direct CORS fetch + client WebP compression on static/APK hosts.
  * - full: tries direct CORS fetch first, falling back to /api/card-image proxy when a backend is available.
  */
 async function fetchImageResponse(
   url: string,
   quality: ImageQualityMode = 'full',
   signal?: AbortSignal
-): Promise<Response | null> {
+): Promise<{ resp: Response; alreadyCompressed: boolean } | null> {
   if (!isAllowedCardImageUrl(url)) return null;
   const staticMode = isStaticHost() && !import.meta.env.VITE_API_BASE_URL;
 
   if (quality === 'compressed' && !staticMode) {
     try {
       const compressedResp = await fetch(getProxyImageUrl(url, 'compressed'), { signal });
-      if (compressedResp.ok) return compressedResp;
+      if (compressedResp.ok) return { resp: compressedResp, alreadyCompressed: true };
     } catch {
       // Fall through to direct CORS fetch if backend proxy is unavailable
     }
@@ -64,7 +162,7 @@ async function fetchImageResponse(
 
   try {
     const direct = await fetch(url, { mode: 'cors', signal });
-    if (direct.ok) return direct;
+    if (direct.ok) return { resp: direct, alreadyCompressed: false };
   } catch {
     // Fall through to proxy if not static
   }
@@ -72,7 +170,7 @@ async function fetchImageResponse(
   if (!staticMode) {
     try {
       const proxied = await fetch(getProxyImageUrl(url, 'full'), { signal });
-      if (proxied.ok) return proxied;
+      if (proxied.ok) return { resp: proxied, alreadyCompressed: false };
     } catch {
       // Network unavailable or aborted
     }
@@ -94,11 +192,18 @@ export async function cacheCardImage(
     const existing = await cache.match(url);
     if (existing) return true;
 
-    const resp = await fetchImageResponse(url, quality, signal);
-    if (!resp) return false;
-    const blob = await resp.blob();
+    const fetched = await fetchImageResponse(url, quality, signal);
+    if (!fetched) return false;
+    let blob = await fetched.resp.blob();
     if (blob.size === 0) return false;
-    const contentType = resp.headers.get('content-type') || blob.type || 'image/webp';
+    let contentType = fetched.resp.headers.get('content-type') || blob.type || 'image/webp';
+    if (quality === 'compressed' && !fetched.alreadyCompressed) {
+      const smaller = await compressBlobClientSide(blob);
+      if (smaller !== blob) {
+        blob = smaller;
+        contentType = blob.type || 'image/webp';
+      }
+    }
     const storable = new Response(blob, {
       status: 200,
       headers: {
@@ -162,9 +267,12 @@ export async function downloadCardImageFile(
       }
     }
     if (!blob) {
-      const resp = await fetchImageResponse(url, quality);
-      if (!resp) return false;
-      blob = await resp.blob();
+      const fetched = await fetchImageResponse(url, quality);
+      if (!fetched) return false;
+      blob = await fetched.resp.blob();
+      if (quality === 'compressed' && !fetched.alreadyCompressed && blob.size > 0) {
+        blob = await compressBlobClientSide(blob);
+      }
       if (hasCacheStorage() && blob.size > 0) {
         const cache = await window.caches.open(cacheName);
         await cache.put(

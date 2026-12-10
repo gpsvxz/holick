@@ -4,6 +4,7 @@ import { useImageCache } from '../context/ImageCacheContext';
 import type { CardVariant } from '../types';
 import { isStaticHost } from '../utils/marketFallback';
 import {
+  getBundledCardAssetUrl,
   getCachedCardImageObjectUrl,
   getProxyImageUrl,
 } from '../utils/offlineImages';
@@ -25,6 +26,7 @@ interface ImageAttempt {
   canonicalUrl: string;
   srcUrl: string;
   isFallbackVariant: boolean;
+  isBundledLocal?: boolean;
 }
 
 export function CardImage({
@@ -45,6 +47,7 @@ export function CardImage({
     imageQuality,
     isImageGateActive,
     manualImageLoad,
+    isUrlBundled,
     cachedUrls,
     sessionLoadedUrls,
     markSessionLoaded,
@@ -56,9 +59,11 @@ export function CardImage({
   const requestedLangLabel = preferredLang === 'en' ? 'EN' : 'JP';
   const alternateLangLabel = preferredLang === 'en' ? 'JP' : 'EN';
 
-  // Ordered fallback chain respecting chosen quality:
-  // - Compressed mode: ALWAYS try server ultra-compressed WebP proxy FIRST so bandwidth is minimized.
-  // - Full mode: try direct CDN first, then same-origin full proxy.
+  // Ordered fallback chain respecting chosen quality & APK bundled assets:
+  // - Compressed mode: prefer APK-bundled compressed asset first (works offline, survives Clear Storage),
+  //   then server compressed proxy (if backend exists), then remote CDN for newly released cards.
+  // - Full (HD) mode: try remote/proxy HD first (CacheStorage blob checked separately above),
+  //   then fallback to APK-bundled compressed asset if offline or remote fails.
   const attempts = useMemo<ImageAttempt[]>(() => {
     const isProxiedAsset = (url: string) =>
       url.startsWith('https://qrimpuff.github.io/hocg-fan-sim-assets/img/') ||
@@ -67,41 +72,69 @@ export function CardImage({
     const staticMode = isStaticHost() && !import.meta.env.VITE_API_BASE_URL;
     const list: ImageAttempt[] = [];
     const pushForUrl = (url: string, isFallbackVariant: boolean) => {
-      if (staticMode) {
-        list.push({
-          canonicalUrl: url,
-          srcUrl: url,
-          isFallbackVariant,
-        });
-        return;
-      }
-      if (imageQuality === 'compressed' && isProxiedAsset(url)) {
-        list.push({
-          canonicalUrl: url,
-          srcUrl: getProxyImageUrl(url, 'compressed', compact),
-          isFallbackVariant,
-        });
-        list.push({
-          canonicalUrl: url,
-          srcUrl: getProxyImageUrl(url, 'full'),
-          isFallbackVariant,
-        });
+      const bundledLocal = isUrlBundled(url) ? getBundledCardAssetUrl(url) : null;
+
+      if (imageQuality === 'compressed') {
+        if (bundledLocal) {
+          list.push({
+            canonicalUrl: url,
+            srcUrl: bundledLocal,
+            isFallbackVariant,
+            isBundledLocal: true,
+          });
+        }
+        if (staticMode) {
+          list.push({
+            canonicalUrl: url,
+            srcUrl: url,
+            isFallbackVariant,
+          });
+          return;
+        }
+        if (isProxiedAsset(url)) {
+          list.push({
+            canonicalUrl: url,
+            srcUrl: getProxyImageUrl(url, 'compressed', compact),
+            isFallbackVariant,
+          });
+          list.push({
+            canonicalUrl: url,
+            srcUrl: getProxyImageUrl(url, 'full'),
+            isFallbackVariant,
+          });
+        }
         list.push({
           canonicalUrl: url,
           srcUrl: url,
           isFallbackVariant,
         });
       } else {
-        list.push({
-          canonicalUrl: url,
-          srcUrl: url,
-          isFallbackVariant,
-        });
-        if (isProxiedAsset(url)) {
+        if (staticMode) {
           list.push({
             canonicalUrl: url,
-            srcUrl: getProxyImageUrl(url, 'full'),
+            srcUrl: url,
             isFallbackVariant,
+          });
+        } else {
+          list.push({
+            canonicalUrl: url,
+            srcUrl: url,
+            isFallbackVariant,
+          });
+          if (isProxiedAsset(url)) {
+            list.push({
+              canonicalUrl: url,
+              srcUrl: getProxyImageUrl(url, 'full'),
+              isFallbackVariant,
+            });
+          }
+        }
+        if (bundledLocal) {
+          list.push({
+            canonicalUrl: url,
+            srcUrl: bundledLocal,
+            isFallbackVariant,
+            isBundledLocal: true,
           });
         }
       }
@@ -110,9 +143,12 @@ export function CardImage({
     if (preferredVariantUrl) pushForUrl(preferredVariantUrl, false);
     if (alternateVariantUrl) pushForUrl(alternateVariantUrl, true);
     return list;
-  }, [preferredVariantUrl, alternateVariantUrl, imageQuality, compact]);
+  }, [preferredVariantUrl, alternateVariantUrl, imageQuality, compact, isUrlBundled]);
 
   const primaryCanonical = preferredVariantUrl || alternateVariantUrl;
+  const hasBundledOffline = Boolean(
+    isUrlBundled(preferredVariantUrl) || isUrlBundled(alternateVariantUrl)
+  );
   const isCachedOffline = Boolean(
     (preferredVariantUrl && cachedUrls.has(preferredVariantUrl)) ||
       (alternateVariantUrl && cachedUrls.has(alternateVariantUrl))
@@ -127,7 +163,7 @@ export function CardImage({
     !isImageGateActive &&
     (imageLoadMode === 'none'
       ? isSessionLoaded
-      : forceLoad || !manualImageLoad || isCachedOffline || isSessionLoaded);
+      : forceLoad || !manualImageLoad || isCachedOffline || hasBundledOffline || isSessionLoaded);
 
   const [requested, setRequested] = useState<boolean>(shouldAutoLoad);
   const [attemptIdx, setAttemptIdx] = useState<number>(0);
@@ -135,10 +171,10 @@ export function CardImage({
   const [blobIsFallback, setBlobIsFallback] = useState<boolean>(false);
   const [loadingManual, setLoadingManual] = useState(false);
 
-  // Reset attempt chain when card, language, or quality changes
+  // Reset attempt chain when card, language, quality, or bundle state changes
   useEffect(() => {
     setAttemptIdx(0);
-  }, [variant.id, preferredLang, preferredVariantUrl, alternateVariantUrl, imageQuality]);
+  }, [variant.id, preferredLang, preferredVariantUrl, alternateVariantUrl, imageQuality, hasBundledOffline]);
 
   useEffect(() => {
     setRequested(shouldAutoLoad);
@@ -161,11 +197,19 @@ export function CardImage({
       if (preferredVariantUrl && cachedUrls.has(preferredVariantUrl)) {
         target = preferredVariantUrl;
         usingFallback = false;
-      } else if (alternateVariantUrl && cachedUrls.has(alternateVariantUrl)) {
+      } else if (
+        !(preferredVariantUrl && isUrlBundled(preferredVariantUrl)) &&
+        alternateVariantUrl &&
+        cachedUrls.has(alternateVariantUrl)
+      ) {
         target = alternateVariantUrl;
         usingFallback = true;
       }
-      if (!target) return;
+      if (!target) {
+        setBlobSrc(null);
+        setBlobIsFallback(false);
+        return;
+      }
 
       const objUrl = await getCachedCardImageObjectUrl(target, imageQuality);
       if (!active) {
@@ -199,6 +243,7 @@ export function CardImage({
     alternateVariantUrl,
     cachedUrls,
     imageQuality,
+    isUrlBundled,
   ]);
 
   const currentAttempt = attempts[attemptIdx] ?? null;

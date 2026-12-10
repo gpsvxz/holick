@@ -38,6 +38,7 @@ import {
   type ExchangeRates,
   type ListingOwnerRole,
   type PaymentMethod,
+  type PortfolioFolder,
   type PortfolioItem,
   type TradeListing,
   type TradeListingItem,
@@ -238,6 +239,7 @@ interface TradeBoardViewProps {
   variants: CardVariant[];
   variantMap: Map<string, CardVariant>;
   portfolio: PortfolioItem[];
+  folders?: PortfolioFolder[];
   wishlist: WishlistItem[];
   rates: ExchangeRates;
   preferredLang: 'jp' | 'en';
@@ -276,6 +278,7 @@ export function TradeBoardView({
   variants,
   variantMap,
   portfolio,
+  folders = [],
   wishlist,
   rates,
   preferredLang,
@@ -417,14 +420,22 @@ export function TradeBoardView({
     }
   };
 
+  const excludedPortfolioFolderIds = useMemo(() => {
+    const set = new Set<string>([SOLD_FOLDER_ID, STAPLES_FOLDER_ID]);
+    for (const f of folders) {
+      if (f.excludeFromValuation) set.add(f.id);
+    }
+    return set;
+  }, [folders]);
+
   const ownedQtyByVariant = useMemo(() => {
     const map = new Map<string, number>();
     for (const p of portfolio) {
-      if (p.folderId === SOLD_FOLDER_ID || p.folderId === STAPLES_FOLDER_ID) continue;
+      if (excludedPortfolioFolderIds.has(p.folderId)) continue;
       map.set(p.variantId, (map.get(p.variantId) || 0) + Math.max(1, p.quantity || 1));
     }
     return map;
-  }, [portfolio]);
+  }, [portfolio, excludedPortfolioFolderIds]);
 
   const wishlistQtyByVariant = useMemo(() => {
     const map = new Map<string, number>();
@@ -445,7 +456,7 @@ export function TradeBoardView({
     return map;
   }, [wishlist, variantMap]);
 
-  // Identify Surplus copies (> 4 per cardNumber, excluding Cheer, Sold, and Support Staples)
+  // Identify Surplus copies (> 4 per cardNumber, excluding Cheer, Sold, Support Staples, and Proxy folders)
   const surplusEntries = useMemo(() => {
     const byCode = new Map<
       string,
@@ -455,7 +466,7 @@ export function TradeBoardView({
       }
     >();
     for (const p of portfolio) {
-      if (p.folderId === SOLD_FOLDER_ID || p.folderId === STAPLES_FOLDER_ID) continue;
+      if (excludedPortfolioFolderIds.has(p.folderId)) continue;
       const v = variantMap.get(p.variantId);
       if (!v || v.cardType === 'cheer' || v.isCheer) continue;
       const code = v.cardNumber.trim().toUpperCase();
@@ -500,7 +511,7 @@ export function TradeBoardView({
       }
     }
     return result.sort((a, b) => b.marketUnitIdr * b.surplusQty - a.marketUnitIdr * a.surplusQty);
-  }, [portfolio, variantMap, rates]);
+  }, [portfolio, variantMap, rates, excludedPortfolioFolderIds]);
 
   const surplusByVariant = useMemo(() => {
     const map = new Map<string, number>();
@@ -1004,9 +1015,7 @@ export function TradeBoardView({
   };
 
   const loadFromPortfolio = () => {
-    const activeOwned = portfolio.filter(
-      (p) => p.folderId !== SOLD_FOLDER_ID && p.folderId !== STAPLES_FOLDER_ID
-    );
+    const activeOwned = portfolio.filter((p) => !excludedPortfolioFolderIds.has(p.folderId));
     const next: TradeListingItem[] = activeOwned.slice(0, 15).map((p) => ({
       variantId: p.variantId,
       quantity: Math.min(99, p.quantity),

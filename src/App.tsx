@@ -99,8 +99,11 @@ export default function App() {
   const {
     connectionInfo,
     imageLoadMode,
+    imageQuality,
+    hasBundledImages,
     openNetworkModal,
     bulkDownloadForOffline,
+    syncMissingCardImages,
     cancelBulkDownload,
     bulkProgress,
   } = useImageCache();
@@ -290,6 +293,79 @@ export default function App() {
     }
     return Array.from(urls);
   }, [store.variants, store.preferredLang]);
+
+  const handleUpdateForNewCards = useCallback(async (): Promise<{
+    ok: boolean;
+    message: string;
+  }> => {
+    const prevIds = new Set(store.variants.map((v) => v.id));
+    const fresh = await store.refreshMarket();
+    if (!fresh) {
+      const msg = 'Could not reach live card feed right now. Check your internet connection and try again.';
+      showToast(msg);
+      return { ok: false, message: msg };
+    }
+
+    const freshVariants = fresh.variants || [];
+    let newCardCount = 0;
+    const candidateUrls = new Set<string>();
+    for (const v of freshVariants) {
+      if (!prevIds.has(v.id)) {
+        newCardCount++;
+      }
+      if (hasBundledImages) {
+        if (v.imgJp) candidateUrls.add(v.imgJp);
+        if (v.imgEn) candidateUrls.add(v.imgEn);
+      } else {
+        const u = getCardImageUrl(v, store.preferredLang);
+        if (u) candidateUrls.add(u);
+      }
+    }
+
+    const shouldSyncImages =
+      hasBundledImages || imageLoadMode === 'download-all' || collectionImageUrls.length > 0;
+
+    if (!shouldSyncImages) {
+      const msg =
+        newCardCount > 0
+          ? `Card database updated: found ${newCardCount.toLocaleString()} new card variant${newCardCount === 1 ? '' : 's'} (${freshVariants.length.toLocaleString()} total).`
+          : `Card database is up to date (${freshVariants.length.toLocaleString()} variants).`;
+      showToast(msg);
+      return { ok: true, message: msg };
+    }
+
+    const targetUrls =
+      hasBundledImages || imageLoadMode === 'download-all'
+        ? Array.from(candidateUrls)
+        : collectionImageUrls;
+
+    const imgRes = await syncMissingCardImages(targetUrls, 'New Cards Artwork', imageQuality);
+    const parts: string[] = [];
+    if (newCardCount > 0) {
+      parts.push(`Found ${newCardCount.toLocaleString()} new variant${newCardCount === 1 ? '' : 's'}`);
+    } else {
+      parts.push(`Checked ${freshVariants.length.toLocaleString()} variants`);
+    }
+    if (imgRes.saved > 0) {
+      parts.push(`downloaded ${imgRes.saved.toLocaleString()} new image${imgRes.saved === 1 ? '' : 's'}`);
+    } else {
+      parts.push('all images already up to date');
+    }
+    if (imgRes.failed > 0) {
+      parts.push(`${imgRes.failed} unavailable`);
+    }
+    const msg = `${parts.join(' · ')}.`;
+    showToast(msg);
+    return { ok: true, message: msg };
+  }, [
+    store,
+    hasBundledImages,
+    imageLoadMode,
+    imageQuality,
+    collectionImageUrls,
+    syncMissingCardImages,
+    showToast,
+  ]);
 
   const handleStartDownloadAll = useCallback(
     (quality: ImageQualityMode) => {
@@ -716,11 +792,18 @@ export default function App() {
                   initialQuery={marketInitialQuery}
                   initialSet={marketInitialSet}
                   onSelectCard={setSelectedVariant}
-                  onSetPortfolioQuantity={(v, nextQty, edition) => {
+                  onSetPortfolioQuantity={(v, nextQty, edition, editionScoped) => {
                     runUndoable(
-                      `Updated ${v.nameEn} portfolio count to ${nextQty}`,
-                      () => store.setCardPortfolioQuantity(v, nextQty, edition),
-                      `market_qty_${v.id}`
+                      `Updated ${v.nameEn}${editionScoped && edition ? ` (${edition})` : ''} portfolio count to ${nextQty}`,
+                      () => store.setCardPortfolioQuantity(v, nextQty, edition, editionScoped),
+                      `market_qty_${v.id}_${editionScoped && edition ? edition : 'all'}`
+                    );
+                  }}
+                  onSetWishlistQuantity={(v, nextQty, edition, editionScoped) => {
+                    runUndoable(
+                      `Updated ${v.nameEn}${editionScoped && edition ? ` (${edition})` : ''} wishlist count to ${nextQty}`,
+                      () => store.setCardWishlistQuantity(v, nextQty, edition, editionScoped),
+                      `market_wish_qty_${v.id}_${editionScoped && edition ? edition : 'all'}`
                     );
                   }}
                   onToggleWishlist={(v, edition) => {
@@ -948,6 +1031,7 @@ export default function App() {
                   variants={store.variants}
                   variantMap={store.variantMap}
                   portfolio={store.portfolio}
+                  folders={store.folders}
                   wishlist={store.wishlist}
                   rates={store.rates}
                   preferredLang={store.preferredLang}
@@ -1171,6 +1255,8 @@ export default function App() {
               return res;
             }}
             collectionImageUrls={collectionImageUrls}
+            allCatalogImageUrls={allCatalogImageUrls}
+            onUpdateForNewCards={handleUpdateForNewCards}
           />
         )}
 

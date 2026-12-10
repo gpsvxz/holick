@@ -31,7 +31,9 @@ import {
 import {
   CardAvailabilityBadges,
   EditionBadge,
+  JapanFlagIcon,
   RarityBadge,
+  UsUkFlagIcon,
   getVariantAvailability,
   isVariantAvailableInEdition,
 } from './CardBadges';
@@ -59,7 +61,14 @@ interface MarketExplorerProps {
   onSetPortfolioQuantity: (
     variant: CardVariant,
     nextQuantity: number,
-    edition: CardEdition
+    edition: CardEdition,
+    editionScoped?: boolean
+  ) => void;
+  onSetWishlistQuantity: (
+    variant: CardVariant,
+    nextQuantity: number,
+    edition: CardEdition,
+    editionScoped?: boolean
   ) => void;
   onToggleWishlist: (variant: CardVariant, edition: CardEdition) => void;
   onWishlistAllMissing?: (
@@ -94,6 +103,7 @@ export function MarketExplorer({
   initialSet = 'all',
   onSelectCard,
   onSetPortfolioQuantity,
+  onSetWishlistQuantity,
   onToggleWishlist,
   onWishlistAllMissing,
 }: MarketExplorerProps) {
@@ -402,7 +412,7 @@ export function MarketExplorer({
               </>
             ) : (
               <>
-                Tracking {products.length} sets · Excludes Sold &amp; Support Staples
+                Tracking {products.length} sets · Excludes Sold, Support Staples &amp; Proxy
                 <span className="mx-1.5">·</span>
                 JP ×{rates.jpRate} / US ×{rates.usRate.toLocaleString('id-ID')}
               </>
@@ -719,10 +729,10 @@ export function MarketExplorer({
           {visibleItems.map(({ variant, prices }) => {
             const ownedInfo = ownedCountsByVariant.get(variant.id);
             const wishInfo = wishlistCountsByVariant.get(variant.id);
-            const ownedCount = ownedInfo?.total ?? 0;
-            const wishCount = wishInfo?.total ?? 0;
-            const isOwned = ownedCount > 0;
-            const isWished = wishCount > 0;
+            const ownedJp = ownedInfo?.jp ?? 0;
+            const ownedEn = ownedInfo?.en ?? 0;
+            const wishJp = wishInfo?.jp ?? 0;
+            const wishEn = wishInfo?.en ?? 0;
             const displayedArtEd: 'JP' | 'EN' =
               preferredLang === 'en'
                 ? variant.imgEn
@@ -731,19 +741,8 @@ export function MarketExplorer({
                 : variant.imgJp
                 ? 'JP'
                 : 'EN';
-            const actionEdition = resolveCardActionEdition(variant);
-            const canAddVariant = isVariantAvailableInEdition(variant, actionEdition);
-            const unavailableReason = `Not available in ${actionEdition} variant`;
-            const ownedSplitTitle = ownedInfo
-              ? `Owned: ${ownedInfo.total} (${ownedInfo.jp} JP, ${ownedInfo.en} EN)`
-              : canAddVariant
-                ? 'Not owned yet'
-                : unavailableReason;
-            const wishSplitTitle = wishInfo
-              ? `Wishlisted: ${wishInfo.total} (${wishInfo.jp} JP, ${wishInfo.en} EN)`
-              : canAddVariant
-                ? 'Not in wishlist'
-                : unavailableReason;
+            const canAddJp = isVariantAvailableInEdition(variant, 'JP');
+            const canAddEn = isVariantAvailableInEdition(variant, 'EN');
             return (
               <article
                 key={variant.id}
@@ -836,86 +835,265 @@ export function MarketExplorer({
                       )}
                     </div>
 
-                    {/* Owned (inline editable) & Wishlist Copy Tallies */}
+                    {/* Owned & Wishlist Copy Tallies (inline editable per JP/EN flag) */}
                     <div
-                      className="flex flex-wrap items-stretch gap-1.5 border-t border-slate-100 dark:border-slate-800/80 pt-1.5 font-mono text-[10px] tabular-nums"
+                      className="space-y-1.5 border-t border-slate-100 dark:border-slate-800/80 pt-1.5 font-mono text-[10px] tabular-nums"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <div
-                        title={ownedSplitTitle}
-                        className={`flex flex-1 min-w-[96px] items-center justify-between gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 ${
-                          isOwned
-                            ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
-                            : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
-                        }`}
-                      >
-                        <span className="truncate">Have</span>
-                        <div className="inline-flex shrink-0 items-center gap-0.5">
-                          {isOwned && (
-                            <button
-                              type="button"
-                              aria-label={`Decrease owned amount of ${variant.nameEn}`}
-                              onClick={() =>
-                                onSetPortfolioQuantity(
-                                  variant,
-                                  Math.max(0, ownedCount - 1),
-                                  actionEdition
-                                )
-                              }
-                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
-                            >
-                              <Minus className="h-2.5 w-2.5" />
-                            </button>
-                          )}
-                          <span className="min-w-[14px] text-center">{ownedCount}</span>
-                          <button
-                            type="button"
-                            disabled={!canAddVariant}
-                            title={!canAddVariant ? unavailableReason : undefined}
-                            aria-label={`Increase owned amount of ${variant.nameEn}`}
-                            onClick={() => {
-                              if (!canAddVariant) return;
-                              onSetPortfolioQuantity(
-                                variant,
-                                Math.min(999, ownedCount + 1),
-                                actionEdition
-                              );
-                            }}
-                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                      <div className="space-y-1">
+                        <div className="text-[9px] font-sans font-semibold uppercase tracking-wider leading-none text-emerald-600/85 dark:text-emerald-400/85">
+                          Owned
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <div
+                            title={
+                              canAddJp
+                                ? `JP owned: ${ownedJp}`
+                                : ownedJp > 0
+                                  ? `JP owned: ${ownedJp}`
+                                  : 'Not available in JP variant'
+                            }
+                            className={`flex min-w-0 items-center justify-between gap-0.5 overflow-hidden rounded-md border pl-1 pr-0.5 py-0.5 ${
+                              ownedJp > 0
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
+                                : !canAddJp
+                                  ? 'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/50 dark:bg-slate-900/30 text-slate-400 opacity-45'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
+                            }`}
                           >
-                            <Plus className="h-2.5 w-2.5" />
-                          </button>
+                            <JapanFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            <div className="inline-flex shrink-0 items-center">
+                              {ownedJp > 0 && (
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease JP owned amount of ${variant.nameEn}`}
+                                  onClick={() =>
+                                    onSetPortfolioQuantity(
+                                      variant,
+                                      Math.max(0, ownedJp - 1),
+                                      'JP',
+                                      true
+                                    )
+                                  }
+                                  className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
+                                >
+                                  <Minus className="h-2.5 w-2.5" />
+                                </button>
+                              )}
+                              <span className="min-w-[10px] px-0.5 text-center">{ownedJp}</span>
+                              <button
+                                type="button"
+                                disabled={!canAddJp}
+                                title={!canAddJp ? 'Not available in JP variant' : undefined}
+                                aria-label={`Increase JP owned amount of ${variant.nameEn}`}
+                                onClick={() => {
+                                  if (!canAddJp) return;
+                                  onSetPortfolioQuantity(
+                                    variant,
+                                    Math.min(999, ownedJp + 1),
+                                    'JP',
+                                    true
+                                  );
+                                }}
+                                className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            title={
+                              canAddEn
+                                ? `EN owned: ${ownedEn}`
+                                : ownedEn > 0
+                                  ? `EN owned: ${ownedEn}`
+                                  : 'Not available in EN variant'
+                            }
+                            className={`flex min-w-0 items-center justify-between gap-0.5 overflow-hidden rounded-md border pl-1 pr-0.5 py-0.5 ${
+                              ownedEn > 0
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
+                                : !canAddEn
+                                  ? 'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/50 dark:bg-slate-900/30 text-slate-400 opacity-45'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <UsUkFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            <div className="inline-flex shrink-0 items-center">
+                              {ownedEn > 0 && (
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease EN owned amount of ${variant.nameEn}`}
+                                  onClick={() =>
+                                    onSetPortfolioQuantity(
+                                      variant,
+                                      Math.max(0, ownedEn - 1),
+                                      'EN',
+                                      true
+                                    )
+                                  }
+                                  className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
+                                >
+                                  <Minus className="h-2.5 w-2.5" />
+                                </button>
+                              )}
+                              <span className="min-w-[10px] px-0.5 text-center">{ownedEn}</span>
+                              <button
+                                type="button"
+                                disabled={!canAddEn}
+                                title={!canAddEn ? 'Not available in EN variant' : undefined}
+                                aria-label={`Increase EN owned amount of ${variant.nameEn}`}
+                                onClick={() => {
+                                  if (!canAddEn) return;
+                                  onSetPortfolioQuantity(
+                                    variant,
+                                    Math.min(999, ownedEn + 1),
+                                    'EN',
+                                    true
+                                  );
+                                }}
+                                className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          </div>
                         </div>
                       </div>
-                      <button
-                        type="button"
-                        disabled={!isWished && !canAddVariant}
-                        title={!isWished && !canAddVariant ? unavailableReason : wishSplitTitle}
-                        aria-label={
-                          isWished
-                            ? `Wishlisted (${wishCount}) — click to toggle`
-                            : canAddVariant
-                              ? `Add ${actionEdition} to wishlist`
-                              : unavailableReason
-                        }
-                        onClick={() => {
-                          if (!isWished && !canAddVariant) return;
-                          onToggleWishlist(variant, actionEdition);
-                        }}
-                        className={`flex flex-1 min-w-[60px] items-center justify-between gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 transition-colors ${
-                          isWished
-                            ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold hover:bg-rose-500/15 cursor-pointer'
-                            : !canAddVariant
-                              ? 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-400 opacity-50 cursor-not-allowed'
-                              : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-300 cursor-pointer'
-                        }`}
-                      >
-                        <span className="inline-flex shrink-0 items-center gap-1">
-                          <Heart className={`h-2.5 w-2.5 ${isWished ? 'fill-current' : ''}`} />
+
+                      <div className="space-y-1">
+                        <div className="flex items-center gap-1 text-[9px] font-sans font-semibold uppercase tracking-wider leading-none text-rose-600/85 dark:text-rose-400/85">
+                          <Heart className="h-2.5 w-2.5 fill-current" />
                           <span>Wish</span>
-                        </span>
-                        <span className="shrink-0">{wishCount}</span>
-                      </button>
+                        </div>
+                        <div className="grid grid-cols-2 gap-1">
+                          <div
+                            title={
+                              canAddJp
+                                ? `JP wishlisted: ${wishJp}`
+                                : wishJp > 0
+                                  ? `JP wishlisted: ${wishJp}`
+                                  : 'Not available in JP variant'
+                            }
+                            className={`flex min-w-0 items-center justify-between gap-0.5 overflow-hidden rounded-md border pl-1 pr-0.5 py-0.5 ${
+                              wishJp > 0
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold'
+                                : !canAddJp
+                                  ? 'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/50 dark:bg-slate-900/30 text-slate-400 opacity-45'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <JapanFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            <div className="inline-flex shrink-0 items-center">
+                              {wishJp > 0 && (
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease JP wishlist amount of ${variant.nameEn}`}
+                                  onClick={() =>
+                                    onSetWishlistQuantity(
+                                      variant,
+                                      Math.max(0, wishJp - 1),
+                                      'JP',
+                                      true
+                                    )
+                                  }
+                                  className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-rose-500/20 cursor-pointer"
+                                >
+                                  <Minus className="h-2.5 w-2.5" />
+                                </button>
+                              )}
+                              <span className="min-w-[10px] px-0.5 text-center">{wishJp}</span>
+                              <button
+                                type="button"
+                                disabled={!canAddJp || wishJp >= 50}
+                                title={
+                                  !canAddJp
+                                    ? 'Not available in JP variant'
+                                    : wishJp >= 50
+                                      ? 'Maximum 50 copies per wishlist'
+                                      : undefined
+                                }
+                                aria-label={`Increase JP wishlist amount of ${variant.nameEn}`}
+                                onClick={() => {
+                                  if (!canAddJp || wishJp >= 50) return;
+                                  onSetWishlistQuantity(
+                                    variant,
+                                    Math.min(50, wishJp + 1),
+                                    'JP',
+                                    true
+                                  );
+                                }}
+                                className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-rose-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          <div
+                            title={
+                              canAddEn
+                                ? `EN wishlisted: ${wishEn}`
+                                : wishEn > 0
+                                  ? `EN wishlisted: ${wishEn}`
+                                  : 'Not available in EN variant'
+                            }
+                            className={`flex min-w-0 items-center justify-between gap-0.5 overflow-hidden rounded-md border pl-1 pr-0.5 py-0.5 ${
+                              wishEn > 0
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold'
+                                : !canAddEn
+                                  ? 'border-slate-200/70 dark:border-slate-800/70 bg-slate-50/50 dark:bg-slate-900/30 text-slate-400 opacity-45'
+                                  : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <UsUkFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            <div className="inline-flex shrink-0 items-center">
+                              {wishEn > 0 && (
+                                <button
+                                  type="button"
+                                  aria-label={`Decrease EN wishlist amount of ${variant.nameEn}`}
+                                  onClick={() =>
+                                    onSetWishlistQuantity(
+                                      variant,
+                                      Math.max(0, wishEn - 1),
+                                      'EN',
+                                      true
+                                    )
+                                  }
+                                  className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-rose-500/20 cursor-pointer"
+                                >
+                                  <Minus className="h-2.5 w-2.5" />
+                                </button>
+                              )}
+                              <span className="min-w-[10px] px-0.5 text-center">{wishEn}</span>
+                              <button
+                                type="button"
+                                disabled={!canAddEn || wishEn >= 50}
+                                title={
+                                  !canAddEn
+                                    ? 'Not available in EN variant'
+                                    : wishEn >= 50
+                                      ? 'Maximum 50 copies per wishlist'
+                                      : undefined
+                                }
+                                aria-label={`Increase EN wishlist amount of ${variant.nameEn}`}
+                                onClick={() => {
+                                  if (!canAddEn || wishEn >= 50) return;
+                                  onSetWishlistQuantity(
+                                    variant,
+                                    Math.min(50, wishEn + 1),
+                                    'EN',
+                                    true
+                                  );
+                                }}
+                                className="flex h-4 w-3.5 shrink-0 items-center justify-center rounded hover:bg-rose-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                              >
+                                <Plus className="h-2.5 w-2.5" />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -971,11 +1149,17 @@ export function MarketExplorer({
                 const ownedInfo = ownedCountsByVariant.get(variant.id);
                 const wishInfo = wishlistCountsByVariant.get(variant.id);
                 const ownedCount = ownedInfo?.total ?? 0;
+                const ownedJp = ownedInfo?.jp ?? 0;
+                const ownedEn = ownedInfo?.en ?? 0;
                 const wishCount = wishInfo?.total ?? 0;
+                const wishJp = wishInfo?.jp ?? 0;
+                const wishEn = wishInfo?.en ?? 0;
                 const isOwned = ownedCount > 0;
                 const isWished = wishCount > 0;
                 const actionEdition = resolveCardActionEdition(variant);
                 const canAddVariant = isVariantAvailableInEdition(variant, actionEdition);
+                const canAddJp = isVariantAvailableInEdition(variant, 'JP');
+                const canAddEn = isVariantAvailableInEdition(variant, 'EN');
                 const unavailableReason = `Not available in ${actionEdition} variant`;
                 return (
                   <tr
@@ -1023,38 +1207,189 @@ export function MarketExplorer({
                         {variant.cardTypeLabel}
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 text-center whitespace-nowrap">
-                      <div className="inline-flex items-center gap-1.5 font-mono text-[11px] tabular-nums">
-                        <span
-                          title={
-                            ownedInfo
-                              ? `${ownedInfo.jp} JP · ${ownedInfo.en} EN`
-                              : 'Not owned yet'
-                          }
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 ${
-                            isOwned
-                              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
-                              : 'border-slate-200 dark:border-slate-800 text-slate-400'
-                          }`}
-                        >
-                          <span>Have</span>
-                          <span>{ownedCount}</span>
-                        </span>
-                        <span
-                          title={
-                            wishInfo
-                              ? `${wishInfo.jp} JP · ${wishInfo.en} EN`
-                              : 'Not wishlisted'
-                          }
-                          className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 ${
-                            isWished
-                              ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold'
-                              : 'border-slate-200 dark:border-slate-800 text-slate-400'
-                          }`}
-                        >
-                          <span>Wish</span>
-                          <span>{wishCount}</span>
-                        </span>
+                    <td
+                      className="py-2.5 px-2 text-center whitespace-nowrap"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="inline-flex flex-col items-start gap-1 font-mono text-[11px] tabular-nums">
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="w-9 text-left font-sans text-[9px] font-semibold uppercase tracking-wider text-emerald-600/85 dark:text-emerald-400/85">
+                            Own
+                          </span>
+                          <div
+                            title={canAddJp ? `JP owned: ${ownedJp}` : 'Not available in JP variant'}
+                            className={`inline-flex items-center gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 ${
+                              ownedJp > 0
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
+                                : !canAddJp
+                                  ? 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45'
+                                  : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <JapanFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            {ownedJp > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Decrease JP owned amount of ${variant.nameEn}`}
+                                onClick={() =>
+                                  onSetPortfolioQuantity(variant, Math.max(0, ownedJp - 1), 'JP', true)
+                                }
+                                className="flex h-4 w-4 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
+                              >
+                                <Minus className="h-2.5 w-2.5" />
+                              </button>
+                            )}
+                            <span className="min-w-[12px] text-center">{ownedJp}</span>
+                            <button
+                              type="button"
+                              disabled={!canAddJp}
+                              title={!canAddJp ? 'Not available in JP variant' : undefined}
+                              aria-label={`Increase JP owned amount of ${variant.nameEn}`}
+                              onClick={() => {
+                                if (!canAddJp) return;
+                                onSetPortfolioQuantity(variant, Math.min(999, ownedJp + 1), 'JP', true);
+                              }}
+                              className="flex h-4 w-4 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+
+                          <div
+                            title={canAddEn ? `EN owned: ${ownedEn}` : 'Not available in EN variant'}
+                            className={`inline-flex items-center gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 ${
+                              ownedEn > 0
+                                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
+                                : !canAddEn
+                                  ? 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45'
+                                  : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <UsUkFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            {ownedEn > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Decrease EN owned amount of ${variant.nameEn}`}
+                                onClick={() =>
+                                  onSetPortfolioQuantity(variant, Math.max(0, ownedEn - 1), 'EN', true)
+                                }
+                                className="flex h-4 w-4 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
+                              >
+                                <Minus className="h-2.5 w-2.5" />
+                              </button>
+                            )}
+                            <span className="min-w-[12px] text-center">{ownedEn}</span>
+                            <button
+                              type="button"
+                              disabled={!canAddEn}
+                              title={!canAddEn ? 'Not available in EN variant' : undefined}
+                              aria-label={`Increase EN owned amount of ${variant.nameEn}`}
+                              onClick={() => {
+                                if (!canAddEn) return;
+                                onSetPortfolioQuantity(variant, Math.min(999, ownedEn + 1), 'EN', true);
+                              }}
+                              className="flex h-4 w-4 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="inline-flex items-center gap-1.5">
+                          <span className="inline-flex w-9 items-center gap-0.5 text-left font-sans text-[9px] font-semibold uppercase tracking-wider text-rose-600/85 dark:text-rose-400/85">
+                            <Heart className="h-2.5 w-2.5 fill-current shrink-0" />
+                            <span>Wish</span>
+                          </span>
+                          <div
+                            title={canAddJp ? `JP wishlisted: ${wishJp}` : 'Not available in JP variant'}
+                            className={`inline-flex items-center gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 ${
+                              wishJp > 0
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold'
+                                : !canAddJp
+                                  ? 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45'
+                                  : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <JapanFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            {wishJp > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Decrease JP wishlist amount of ${variant.nameEn}`}
+                                onClick={() =>
+                                  onSetWishlistQuantity(variant, Math.max(0, wishJp - 1), 'JP', true)
+                                }
+                                className="flex h-4 w-4 items-center justify-center rounded hover:bg-rose-500/20 cursor-pointer"
+                              >
+                                <Minus className="h-2.5 w-2.5" />
+                              </button>
+                            )}
+                            <span className="min-w-[12px] text-center">{wishJp}</span>
+                            <button
+                              type="button"
+                              disabled={!canAddJp || wishJp >= 50}
+                              title={
+                                !canAddJp
+                                  ? 'Not available in JP variant'
+                                  : wishJp >= 50
+                                    ? 'Maximum 50 copies per wishlist'
+                                    : undefined
+                              }
+                              aria-label={`Increase JP wishlist amount of ${variant.nameEn}`}
+                              onClick={() => {
+                                if (!canAddJp || wishJp >= 50) return;
+                                onSetWishlistQuantity(variant, Math.min(50, wishJp + 1), 'JP', true);
+                              }}
+                              className="flex h-4 w-4 items-center justify-center rounded hover:bg-rose-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+
+                          <div
+                            title={canAddEn ? `EN wishlisted: ${wishEn}` : 'Not available in EN variant'}
+                            className={`inline-flex items-center gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 ${
+                              wishEn > 0
+                                ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold'
+                                : !canAddEn
+                                  ? 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45'
+                                  : 'border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400'
+                            }`}
+                          >
+                            <UsUkFlagIcon className="h-2.5 w-[15px] shrink-0 rounded-[1px] ring-1 ring-black/15" />
+                            {wishEn > 0 && (
+                              <button
+                                type="button"
+                                aria-label={`Decrease EN wishlist amount of ${variant.nameEn}`}
+                                onClick={() =>
+                                  onSetWishlistQuantity(variant, Math.max(0, wishEn - 1), 'EN', true)
+                                }
+                                className="flex h-4 w-4 items-center justify-center rounded hover:bg-rose-500/20 cursor-pointer"
+                              >
+                                <Minus className="h-2.5 w-2.5" />
+                              </button>
+                            )}
+                            <span className="min-w-[12px] text-center">{wishEn}</span>
+                            <button
+                              type="button"
+                              disabled={!canAddEn || wishEn >= 50}
+                              title={
+                                !canAddEn
+                                  ? 'Not available in EN variant'
+                                  : wishEn >= 50
+                                    ? 'Maximum 50 copies per wishlist'
+                                    : undefined
+                              }
+                              aria-label={`Increase EN wishlist amount of ${variant.nameEn}`}
+                              onClick={() => {
+                                if (!canAddEn || wishEn >= 50) return;
+                                onSetWishlistQuantity(variant, Math.min(50, wishEn + 1), 'EN', true);
+                              }}
+                              className="flex h-4 w-4 items-center justify-center rounded hover:bg-rose-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            >
+                              <Plus className="h-2.5 w-2.5" />
+                            </button>
+                          </div>
+                        </div>
                       </div>
                     </td>
                     <td

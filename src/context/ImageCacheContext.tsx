@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -11,8 +12,11 @@ import {
   cacheCardImage,
   clearOfflineImageCacheStorage,
   downloadCardImageFile,
+  fetchBundledImageManifest,
+  getBundledCardRelativePath,
   inspectOfflineImageCache,
   isAllowedCardImageUrl,
+  isApkBundledBuild,
 } from '../utils/offlineImages';
 import {
   detectConnectionInfo,
@@ -41,8 +45,10 @@ interface ImageCacheContextValue {
   connectionInfo: ConnectionInfo;
   /** Active image loading mode: download-all, stream, or none */
   imageLoadMode: ImageLoadMode;
-  /** Active image quality: full scale or max compressed */
+  /** Active image quality: full scale (HD) or compressed */
   imageQuality: ImageQualityMode;
+  /** Quick switch between built-in compressed and HD resolution */
+  setImageQualityMode: (quality: ImageQualityMode) => void;
   /** Whether a saved preference cookie exists */
   hasSavedCookie: boolean;
   /** True while metered or first-visit cookie-less gate is active — pauses ALL image loading until chosen */
@@ -55,10 +61,19 @@ interface ImageCacheContextValue {
   /** When true, card grids show a placeholder + "Load Image" button to load individual images on demand */
   manualImageLoad: boolean;
   setManualImageLoad: (enabled: boolean) => void;
-  /** Set of canonical image URLs stored in offline CacheStorage */
+  /** APK built-in compressed asset bundle state (survives Clear Storage & Clear Cache) */
+  hasBundledImages: boolean;
+  bundledCount: number;
+  bundledTotalBytes: number;
+  bundledGeneratedAt: string | null;
+  isUrlBundled: (url: string | null | undefined) => boolean;
+  /** Set of canonical image URLs stored in offline CacheStorage for active quality */
   cachedUrls: Set<string>;
   cachedCount: number;
   cachedBytes: number;
+  /** Cached full-resolution (HD) stats regardless of active mode */
+  hdCachedCount: number;
+  hdCachedBytes: number;
   /** Set of URLs manually loaded in this session (for manual / none mode) */
   sessionLoadedUrls: Set<string>;
   markSessionLoaded: (url: string) => void;
@@ -72,6 +87,12 @@ interface ImageCacheContextValue {
     label?: string,
     overrideQuality?: ImageQualityMode
   ) => Promise<{ saved: number; failed: number }>;
+  /** Downloads only URLs not already bundled (when compressed) or cached in CacheStorage */
+  syncMissingCardImages: (
+    urls: string[],
+    label?: string,
+    overrideQuality?: ImageQualityMode
+  ) => Promise<{ saved: number; failed: number; alreadyHad: number }>;
   cancelBulkDownload: () => void;
   bulkProgress: BulkDownloadProgress;
   clearOfflineCache: () => Promise<void>;
@@ -81,9 +102,13 @@ interface ImageCacheContextValue {
 const ImageCacheContext = createContext<ImageCacheContextValue | null>(null);
 
 export function ImageCacheProvider({ children }: { children: ReactNode }) {
+  const apkBuiltWithImages = isApkBundledBuild();
   const initialConn = detectConnectionInfo();
   const initialCookie = readImagePrefsCookie();
-  const initialGate = shouldPromptForImagePrefs(initialConn, initialCookie);
+  const initialGate =
+    apkBuiltWithImages && initialCookie === null
+      ? false
+      : shouldPromptForImagePrefs(initialConn, initialCookie);
 
   const [connectionInfo, setConnectionInfo] = useState<ConnectionInfo>(initialConn);
   const [hasSavedCookie, setHasSavedCookie] = useState<boolean>(initialCookie !== null);
@@ -93,10 +118,16 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
   });
   const [imageQuality, setImageQuality] = useState<ImageQualityMode>(() => {
     if (initialCookie) return initialCookie.quality;
+    if (apkBuiltWithImages) return 'compressed';
     return initialConn.status === 'unmetered' ? 'full' : 'compressed';
   });
   const [isImageGateActive, setIsImageGateActive] = useState<boolean>(initialGate);
   const [networkModalOpen, setNetworkModalOpen] = useState<boolean>(initialGate);
+
+  const [bundledPaths, setBundledPaths] = useState<Set<string>>(() => new Set());
+  const [bundledTotalBytes, setBundledTotalBytes] = useState<number>(0);
+  const [bundledGeneratedAt, setBundledGeneratedAt] = useState<string | null>(null);
+  const bundledPathsRef = useRef<Set<string>>(bundledPaths);
 
   const [manualImageLoad, setManualImageLoadState] = useState<boolean>(() => {
     try {
@@ -108,6 +139,8 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
 
   const [cachedUrls, setCachedUrls] = useState<Set<string>>(() => new Set());
   const [cachedBytes, setCachedBytes] = useState<number>(0);
+  const [hdCachedCount, setHdCachedCount] = useState<number>(0);
+  const [hdCachedBytes, setHdCachedBytes] = useState<number>(0);
   const [sessionLoadedUrls, setSessionLoadedUrls] = useState<Set<string>>(() => new Set());
   const [bulkProgress, setBulkProgress] = useState<BulkDownloadProgress>({
     active: false,
@@ -120,6 +153,32 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
 
   const abortRef = useRef<AbortController | null>(null);
 
+  // Detect APK-bundled compressed card images manifest on startup
+  useEffect(() => {
+    let cancelled = false;
+    fetchBundledImageManifest().then((manifest) => {
+      if (cancelled || !manifest) return;
+      const set = new Set(manifest.paths);
+      bundledPathsRef.current = set;
+      setBundledPaths(set);
+      setBundledTotalBytes(manifest.totalBytes);
+      setBundledGeneratedAt(manifest.generatedAt || null);
+
+      // If running with built-in APK assets and user hasn't picked custom settings yet
+      // (for example right after Android Clear Storage / Clear Cache), default seamlessly to
+      // built-in compressed images with zero blocking modal.
+      if (!readImagePrefsCookie()) {
+        setImageQuality('compressed');
+        setImageLoadMode('stream');
+        setIsImageGateActive(false);
+        setNetworkModalOpen(false);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   // Listen for runtime connection changes (e.g., user walks off Wi-Fi onto cellular mobile data)
   useEffect(() => {
     const conn = getNavigatorConnection();
@@ -129,6 +188,11 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
       const nextConn = detectConnectionInfo();
       setConnectionInfo(nextConn);
       const saved = readImagePrefsCookie();
+      const hasBundled = apkBuiltWithImages || bundledPathsRef.current.size > 0;
+      if (hasBundled && (!saved || saved.quality === 'compressed')) {
+        // Built-in compressed assets live inside the APK binary and spend zero mobile data
+        return;
+      }
       if (nextConn.status === 'metered' && (!saved || !saved.meteredConfirmed)) {
         abortRef.current?.abort();
         setIsImageGateActive(true);
@@ -140,14 +204,20 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
     return () => {
       conn.removeEventListener?.('change', handleChange);
     };
-  }, []);
+  }, [apkBuiltWithImages]);
 
   const refreshCacheStats = useCallback(
     async (overrideQuality?: ImageQualityMode) => {
       const targetQuality = overrideQuality ?? imageQuality;
-      const info = await inspectOfflineImageCache(targetQuality);
-      setCachedUrls(info.urls);
-      setCachedBytes(info.totalBytes);
+      const [activeInfo, hdInfo] = await Promise.all([
+        inspectOfflineImageCache(targetQuality),
+        targetQuality === 'full' ? Promise.resolve(null) : inspectOfflineImageCache('full'),
+      ]);
+      setCachedUrls(activeInfo.urls);
+      setCachedBytes(activeInfo.totalBytes);
+      const effectiveHd = hdInfo ?? activeInfo;
+      setHdCachedCount(effectiveHd.urls.size);
+      setHdCachedBytes(effectiveHd.totalBytes);
     },
     [imageQuality]
   );
@@ -195,6 +265,14 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
     []
   );
 
+  const setImageQualityMode = useCallback(
+    (quality: ImageQualityMode) => {
+      const nextMode: ImageLoadMode = imageLoadMode === 'none' ? 'stream' : imageLoadMode;
+      applyImagePreferences(nextMode, quality);
+    },
+    [applyImagePreferences, imageLoadMode]
+  );
+
   const setManualImageLoad = useCallback((enabled: boolean) => {
     setManualImageLoadState(enabled);
     try {
@@ -203,6 +281,15 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
       // Ignore storage errors
     }
   }, []);
+
+  const isUrlBundled = useCallback(
+    (url: string | null | undefined): boolean => {
+      if (!url || bundledPaths.size === 0) return false;
+      const rel = getBundledCardRelativePath(url);
+      return rel !== null && bundledPaths.has(rel);
+    },
+    [bundledPaths]
+  );
 
   const markSessionLoaded = useCallback((url: string) => {
     setSessionLoadedUrls((prev) => {
@@ -245,18 +332,15 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
     setBulkProgress((prev) => ({ ...prev, active: false }));
   }, []);
 
-  const bulkDownloadForOffline = useCallback(
+  const runBulkCacheLoop = useCallback(
     async (
-      rawUrls: string[],
-      label = 'Card Images',
-      overrideQuality?: ImageQualityMode
+      unique: string[],
+      label: string,
+      targetQuality: ImageQualityMode
     ): Promise<{ saved: number; failed: number }> => {
-      const unique = Array.from(new Set(rawUrls.filter(isAllowedCardImageUrl)));
       if (unique.length === 0) {
         return { saved: 0, failed: 0 };
       }
-
-      const targetQuality = overrideQuality ?? imageQuality;
 
       abortRef.current?.abort();
       const controller = new AbortController();
@@ -289,7 +373,6 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
           } else {
             failed += 1;
           }
-          // Throttle state updates slightly for huge catalogs so UI stays silky smooth
           if (completed === unique.length || completed % 3 === 0) {
             setBulkProgress({
               active: true,
@@ -314,7 +397,60 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
       await refreshCacheStats(targetQuality);
       return { saved, failed };
     },
-    [imageQuality, refreshCacheStats]
+    [refreshCacheStats]
+  );
+
+  const bulkDownloadForOffline = useCallback(
+    async (
+      rawUrls: string[],
+      label = 'Card Images',
+      overrideQuality?: ImageQualityMode
+    ): Promise<{ saved: number; failed: number }> => {
+      const targetQuality = overrideQuality ?? imageQuality;
+      const filtered = Array.from(new Set(rawUrls.filter(isAllowedCardImageUrl)));
+      const unique =
+        targetQuality === 'compressed' && bundledPathsRef.current.size > 0
+          ? filtered.filter((u) => {
+              const rel = getBundledCardRelativePath(u);
+              return !(rel && bundledPathsRef.current.has(rel));
+            })
+          : filtered;
+      return runBulkCacheLoop(unique, label, targetQuality);
+    },
+    [imageQuality, runBulkCacheLoop]
+  );
+
+  const syncMissingCardImages = useCallback(
+    async (
+      rawUrls: string[],
+      label = 'New Card Images',
+      overrideQuality?: ImageQualityMode
+    ): Promise<{ saved: number; failed: number; alreadyHad: number }> => {
+      const targetQuality = overrideQuality ?? imageQuality;
+      const unique = Array.from(new Set(rawUrls.filter(isAllowedCardImageUrl)));
+      if (unique.length === 0) {
+        return { saved: 0, failed: 0, alreadyHad: 0 };
+      }
+
+      const existing = await inspectOfflineImageCache(targetQuality);
+      const missing = unique.filter((url) => {
+        if (existing.urls.has(url)) return false;
+        if (targetQuality === 'compressed') {
+          const rel = getBundledCardRelativePath(url);
+          if (rel && bundledPathsRef.current.has(rel)) return false;
+        }
+        return true;
+      });
+
+      const alreadyHad = unique.length - missing.length;
+      if (missing.length === 0) {
+        return { saved: 0, failed: 0, alreadyHad };
+      }
+
+      const res = await runBulkCacheLoop(missing, label, targetQuality);
+      return { ...res, alreadyHad };
+    },
+    [imageQuality, runBulkCacheLoop]
   );
 
   const clearOfflineCache = useCallback(async () => {
@@ -323,7 +459,14 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
     await clearOfflineImageCacheStorage();
     setCachedUrls(new Set());
     setCachedBytes(0);
+    setHdCachedCount(0);
+    setHdCachedBytes(0);
   }, []);
+
+  const hasBundledImages = useMemo(
+    () => apkBuiltWithImages || bundledPaths.size > 0,
+    [apkBuiltWithImages, bundledPaths.size]
+  );
 
   return (
     <ImageCacheContext.Provider
@@ -331,6 +474,7 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
         connectionInfo,
         imageLoadMode,
         imageQuality,
+        setImageQualityMode,
         hasSavedCookie,
         isImageGateActive,
         networkModalOpen,
@@ -339,14 +483,22 @@ export function ImageCacheProvider({ children }: { children: ReactNode }) {
         applyImagePreferences,
         manualImageLoad,
         setManualImageLoad,
+        hasBundledImages,
+        bundledCount: bundledPaths.size,
+        bundledTotalBytes,
+        bundledGeneratedAt,
+        isUrlBundled,
         cachedUrls,
         cachedCount: cachedUrls.size,
         cachedBytes,
+        hdCachedCount,
+        hdCachedBytes,
         sessionLoadedUrls,
         markSessionLoaded,
         saveImageOffline,
         downloadImageToDevice,
         bulkDownloadForOffline,
+        syncMissingCardImages,
         cancelBulkDownload,
         bulkProgress,
         clearOfflineCache,

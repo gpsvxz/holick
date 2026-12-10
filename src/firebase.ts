@@ -20,6 +20,8 @@ try {
 
 export const ADMIN_BOOTSTRAP_EMAIL = 'goldy.emasy@gmail.com';
 export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
+export const FIREBASE_OAUTH_CLIENT_ID =
+  (firebaseConfig as { oAuthClientId?: string }).oAuthClientId?.trim() || '';
 const databaseId =
   (firebaseConfig as { firestoreDatabaseId?: string }).firestoreDatabaseId?.trim() || '(default)';
 export const FIREBASE_DATABASE_ID = databaseId;
