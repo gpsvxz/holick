@@ -73,7 +73,9 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             <div className="pt-2">
               <button
                 type="button"
-                onClick={() => window.location.reload()}
+                onClick={() => {
+                  window.location.href = window.location.origin + window.location.pathname;
+                }}
                 className="inline-flex items-center gap-2 rounded-lg bg-sky-600 hover:bg-sky-700 text-white px-4 py-2 text-xs font-semibold cursor-pointer"
               >
                 <RefreshCw className="h-3.5 w-3.5" />

@@ -1479,7 +1479,18 @@ export function useHoloStore() {
 
   // Firebase Auth listener + atomic user limit registration gate
   useEffect(() => {
-    getRedirectResult(auth).catch(() => {});
+    if (
+      typeof window !== 'undefined' &&
+      (window.location.search.includes('apiKey=') ||
+        window.location.search.includes('authType=') ||
+        window.location.hash.includes('access_token='))
+    ) {
+      window.history.replaceState({}, document.title, window.location.pathname);
+    }
+    getRedirectResult(auth).catch((err) => {
+      // Quietly ignore storage-partitioned missing-initial-state redirects
+      console.warn('Ignored redirect result error:', err);
+    });
     const unsub = onAuthStateChanged(auth, async (user) => {
       setFirebaseUser(user);
       setAuthReady(true);
@@ -2035,7 +2046,7 @@ export function useHoloStore() {
     );
 
     const unsubPortfolio = onSnapshot(
-      query(collection(db, portfolioPath), where('ownerId', '==', activeUid), limit(500)),
+      query(collection(db, portfolioPath), where('ownerId', '==', activeUid), limit(5000)),
       (snap) => {
         const list: PortfolioItem[] = snap.docs
           .map((d) => {
@@ -2063,7 +2074,7 @@ export function useHoloStore() {
     );
 
     const unsubWishlist = onSnapshot(
-      query(collection(db, wishlistPath), where('ownerId', '==', activeUid), limit(300)),
+      query(collection(db, wishlistPath), where('ownerId', '==', activeUid), limit(3000)),
       (snap) => {
         const list: WishlistItem[] = snap.docs
           .map((d) => {
@@ -2947,12 +2958,19 @@ export function useHoloStore() {
         rawMsg.includes('popup-blocked') ||
         rawMsg.includes('operation-not-supported')
       ) {
-        try {
-          await signInWithRedirect(auth, googleProvider);
-          return;
-        } catch (redirectErr) {
-          setAuthError(redirectErr instanceof Error ? redirectErr.message : 'Sign-In redirect failed.');
+        // In mobile storage-partitioned browsers, signInWithRedirect is broken (missing initial state).
+        // Try Google Identity Services prompt if available, or ask user to allow popups.
+        if (typeof window !== 'undefined' && (window as any).google?.accounts?.id) {
+          try {
+            (window as any).google.accounts.id.prompt();
+            return;
+          } catch {
+            // Ignore GSI prompt failure
+          }
         }
+        setAuthError(
+          'Google Sign-In popup was blocked by your browser. Please allow popups for this site or use the in-app Google Sign-In button.'
+        );
       } else {
         setAuthError(rawMsg);
       }
@@ -4019,8 +4037,12 @@ export function useHoloStore() {
       notes?: string;
     }) => {
       const matchedVariant = variantMap.get(input.variantId);
-      if (matchedVariant && !isVariantAvailableInEdition(matchedVariant, input.edition)) {
-        return;
+      let targetEdition = input.edition;
+      if (matchedVariant && !isVariantAvailableInEdition(matchedVariant, targetEdition)) {
+        const alt: CardEdition = targetEdition === 'JP' ? 'EN' : 'JP';
+        if (isVariantAvailableInEdition(matchedVariant, alt)) {
+          targetEdition = alt;
+        }
       }
       const qtyToAdd = clamp(Math.round(input.quantity || 1), 1, 999);
       const buyIdr = Math.max(0, Math.round(input.buyPriceIdr || 0));
@@ -4053,7 +4075,7 @@ export function useHoloStore() {
         const existing = portfolio.find(
           (item) =>
             item.variantId === input.variantId &&
-            item.edition === input.edition &&
+            item.edition === targetEdition &&
             item.folderId === targetFolder!.id
         );
 
@@ -4065,6 +4087,16 @@ export function useHoloStore() {
             name: createNewFolderDoc.name,
             isPile: false,
             isDefault: false,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } else if (!folders.some((f) => f.id === targetFolder!.id)) {
+          batch.set(doc(db, 'users', activeUid, 'folders', targetFolder!.id), {
+            id: targetFolder!.id,
+            ownerId: activeUid,
+            name: targetFolder!.name,
+            isPile: targetFolder!.isPile,
+            isDefault: targetFolder!.isDefault,
             createdAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
           });
@@ -4086,11 +4118,11 @@ export function useHoloStore() {
             id: newId,
             ownerId: activeUid,
             variantId: sanitizeStr(input.variantId, 80),
-            edition: input.edition,
+            edition: targetEdition,
             quantity: qtyToAdd,
             buyPriceIdr: buyIdr,
-            folderId: targetFolder.id,
-            binder: sanitizeStr(targetFolder.name, 60, 'Unfoldered'),
+            folderId: targetFolder!.id,
+            binder: sanitizeStr(targetFolder!.name, 60, 'Unfoldered'),
             notes: sanitizeStr(input.notes || '', 300),
             addedAt: serverTimestamp(),
             updatedAt: serverTimestamp(),
@@ -4136,7 +4168,7 @@ export function useHoloStore() {
         const existingIndex = prev.portfolio.findIndex(
           (item) =>
             item.variantId === input.variantId &&
-            item.edition === input.edition &&
+            item.edition === targetEdition &&
             item.folderId === targetFolderId
         );
 
@@ -4154,7 +4186,7 @@ export function useHoloStore() {
         const newItem: PortfolioItem = {
           id: toSafeDocId(`item_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`),
           variantId: input.variantId,
-          edition: input.edition,
+          edition: targetEdition,
           quantity: qtyToAdd,
           buyPriceIdr: buyIdr,
           folderId: targetFolderId,
@@ -4759,10 +4791,22 @@ export function useHoloStore() {
         isPileFolder?: boolean;
       }>
     ) => {
-      const validEntries = entries.filter((entry) => {
-        const matched = variantMap.get(entry.variantId);
-        return !matched || isVariantAvailableInEdition(matched, entry.edition);
-      });
+      const validEntries = entries
+        .map((entry) => {
+          const matched = variantMap.get(entry.variantId);
+          let targetEd = entry.edition;
+          if (matched && !isVariantAvailableInEdition(matched, targetEd)) {
+            const alt: CardEdition = targetEd === 'JP' ? 'EN' : 'JP';
+            if (isVariantAvailableInEdition(matched, alt)) {
+              targetEd = alt;
+            }
+          }
+          return { ...entry, edition: targetEd };
+        })
+        .filter((entry) => {
+          const matched = variantMap.get(entry.variantId);
+          return !matched || isVariantAvailableInEdition(matched, entry.edition);
+        });
       if (validEntries.length === 0) return;
 
       const resolveSubfolder = (

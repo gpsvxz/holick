@@ -1073,8 +1073,135 @@ async function startServer() {
   const ALLOWED_IMAGE_PREFIXES = [`${ASSETS_BASE}/img/`, `${ASSETS_BASE}/img_en/`];
   const MAX_UPSTREAM_IMAGE_BYTES = 10 * 1024 * 1024;
   const compressedImageCache = new Map<string, { buf: Buffer; contentType: string }>();
+  const rawImageCache = new Map<string, { buf: Buffer; contentType: string }>();
+  const inFlightRawFetches = new Map<
+    string,
+    Promise<{ ok: true; buf: Buffer; contentType: string } | { ok: false; status: number; error: string }>
+  >();
+
+  // Concurrency queue for upstream image fetches to avoid saturating GitHub Pages and hitting 15s AbortError
+  const MAX_CONCURRENT_IMAGE_FETCHES = 8;
+  let activeImageFetches = 0;
+  const imageFetchWaiters: Array<() => void> = [];
+
+  function acquireImageFetchSlot(): Promise<void> {
+    if (activeImageFetches < MAX_CONCURRENT_IMAGE_FETCHES) {
+      activeImageFetches += 1;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      imageFetchWaiters.push(() => {
+        activeImageFetches += 1;
+        resolve();
+      });
+    });
+  }
+
+  function releaseImageFetchSlot() {
+    activeImageFetches = Math.max(0, activeImageFetches - 1);
+    const next = imageFetchWaiters.shift();
+    if (next) next();
+  }
+
+  function isAbortLikeError(err: unknown): boolean {
+    if (!err || typeof err !== 'object') return false;
+    const name = (err as { name?: string }).name;
+    return name === 'AbortError' || name === 'TimeoutError';
+  }
+
+  async function fetchUpstreamCardImage(
+    rawUrl: string
+  ): Promise<{ ok: true; buf: Buffer; contentType: string } | { ok: false; status: number; error: string }> {
+    const cachedRaw = rawImageCache.get(rawUrl);
+    if (cachedRaw) {
+      return { ok: true, buf: cachedRaw.buf, contentType: cachedRaw.contentType };
+    }
+
+    const existing = inFlightRawFetches.get(rawUrl);
+    if (existing) {
+      return existing;
+    }
+
+    const task = (async (): Promise<
+      { ok: true; buf: Buffer; contentType: string } | { ok: false; status: number; error: string }
+    > => {
+      await acquireImageFetchSlot();
+      try {
+        const cachedAfterWait = rawImageCache.get(rawUrl);
+        if (cachedAfterWait) {
+          return { ok: true, buf: cachedAfterWait.buf, contentType: cachedAfterWait.contentType };
+        }
+
+        let lastWasTimeout = false;
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const controller = new AbortController();
+          const timer = setTimeout(() => controller.abort(), 20000);
+          try {
+            const upstream = await fetch(rawUrl, {
+              signal: controller.signal,
+              headers: { 'User-Agent': 'HoloTell/1.0' },
+            });
+            if (!upstream.ok) {
+              return { ok: false, status: upstream.status, error: 'Upstream image unavailable.' };
+            }
+            const contentType = upstream.headers.get('content-type') || 'image/webp';
+            if (!contentType.startsWith('image/')) {
+              return { ok: false, status: 415, error: 'Upstream response is not an image.' };
+            }
+            const rawBuf = Buffer.from(await upstream.arrayBuffer());
+            if (rawBuf.length === 0 || rawBuf.length > MAX_UPSTREAM_IMAGE_BYTES) {
+              return { ok: false, status: 413, error: 'Image size out of allowed bounds.' };
+            }
+            if (rawImageCache.size >= 300) {
+              const oldestRaw = rawImageCache.keys().next().value;
+              if (oldestRaw) rawImageCache.delete(oldestRaw);
+            }
+            rawImageCache.set(rawUrl, { buf: rawBuf, contentType });
+            return { ok: true, buf: rawBuf, contentType };
+          } catch (err) {
+            if (isAbortLikeError(err)) {
+              lastWasTimeout = true;
+              if (attempt === 0) {
+                await new Promise((r) => setTimeout(r, 250));
+                continue;
+              }
+              return { ok: false, status: 504, error: 'Upstream image request timed out.' };
+            }
+            if (attempt === 0) {
+              await new Promise((r) => setTimeout(r, 250));
+              continue;
+            }
+            throw err;
+          } finally {
+            clearTimeout(timer);
+          }
+        }
+        return {
+          ok: false,
+          status: lastWasTimeout ? 504 : 502,
+          error: 'Unable to fetch card image right now.',
+        };
+      } finally {
+        releaseImageFetchSlot();
+      }
+    })();
+
+    inFlightRawFetches.set(rawUrl, task);
+    try {
+      return await task;
+    } finally {
+      inFlightRawFetches.delete(rawUrl);
+    }
+  }
 
   app.get('/api/card-image', async (req, res) => {
+    let clientClosed = false;
+    req.on('close', () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+      }
+    });
+
     try {
       const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
       const rawQuality = typeof req.query.quality === 'string' ? req.query.quality.trim().toLowerCase() : 'full';
@@ -1103,70 +1230,74 @@ async function startServer() {
         }
       }
 
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), 15000);
-      try {
-        const upstream = await fetch(rawUrl, {
-          signal: controller.signal,
-          headers: { 'User-Agent': 'HoloTell/1.0' },
-        });
-        if (!upstream.ok) {
-          res.status(upstream.status).json({ error: 'Upstream image unavailable.' });
-          return;
+      const result = await fetchUpstreamCardImage(rawUrl);
+      if (clientClosed || res.writableEnded) {
+        return;
+      }
+
+      if (!result.ok) {
+        if (!res.headersSent) {
+          res.status(result.status).json({ error: result.error });
         }
-        const contentType = upstream.headers.get('content-type') || 'image/webp';
-        if (!contentType.startsWith('image/')) {
-          res.status(415).json({ error: 'Upstream response is not an image.' });
-          return;
-        }
-        const rawBuf = Buffer.from(await upstream.arrayBuffer());
-        if (rawBuf.length === 0 || rawBuf.length > MAX_UPSTREAM_IMAGE_BYTES) {
-          res.status(413).json({ error: 'Image size out of allowed bounds.' });
-          return;
-        }
+        return;
+      }
 
-        if (isCompressed) {
-          try {
-            // Maximum compression: downscale to compact card width + aggressive WebP encoding
-            const targetWidth = isCompact ? 110 : 210;
-            const compressed = await sharp(rawBuf, { limitInputPixels: 25_000_000 })
-              .resize({ width: targetWidth, withoutEnlargement: true })
-              .webp({
-                quality: isCompact ? 20 : 26,
-                alphaQuality: 20,
-                effort: 6,
-                smartSubsample: true,
-              })
-              .toBuffer();
+      const { buf: rawBuf, contentType } = result;
 
-            const bestBuf = compressed.length < rawBuf.length ? compressed : rawBuf;
-            const bestType = compressed.length < rawBuf.length ? 'image/webp' : contentType;
+      if (isCompressed) {
+        try {
+          // Maximum compression: downscale to compact card width + aggressive WebP encoding
+          const targetWidth = isCompact ? 110 : 210;
+          const compressed = await sharp(rawBuf, { limitInputPixels: 25_000_000 })
+            .resize({ width: targetWidth, withoutEnlargement: true })
+            .webp({
+              quality: isCompact ? 20 : 26,
+              alphaQuality: 20,
+              effort: 6,
+              smartSubsample: true,
+            })
+            .toBuffer();
 
-            if (compressedImageCache.size >= 600) {
-              const oldest = compressedImageCache.keys().next().value;
-              if (oldest) compressedImageCache.delete(oldest);
-            }
-            compressedImageCache.set(memKey, { buf: bestBuf, contentType: bestType });
+          const bestBuf = compressed.length < rawBuf.length ? compressed : rawBuf;
+          const bestType = compressed.length < rawBuf.length ? 'image/webp' : contentType;
 
+          if (compressedImageCache.size >= 600) {
+            const oldest = compressedImageCache.keys().next().value;
+            if (oldest) compressedImageCache.delete(oldest);
+          }
+          compressedImageCache.set(memKey, { buf: bestBuf, contentType: bestType });
+
+          if (!clientClosed && !res.writableEnded) {
             res.setHeader('Content-Type', bestType);
             res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
             res.setHeader('X-Image-Optimized', 'compressed');
             res.send(bestBuf);
-            return;
-          } catch {
-            // Fallback to original image if sharp cannot decode a specific format
           }
+          return;
+        } catch {
+          // Fallback to original image if sharp cannot decode a specific format
         }
+      }
 
+      if (!clientClosed && !res.writableEnded) {
         res.setHeader('Content-Type', contentType);
         res.setHeader('Cache-Control', 'public, max-age=2592000, immutable');
         res.send(rawBuf);
-      } finally {
-        clearTimeout(timer);
       }
     } catch (err) {
+      if (clientClosed || res.writableEnded) {
+        return;
+      }
+      if (isAbortLikeError(err)) {
+        if (!res.headersSent) {
+          res.status(504).json({ error: 'Upstream image request timed out.' });
+        }
+        return;
+      }
       console.error('Failed to proxy card image:', err);
-      res.status(502).json({ error: 'Unable to fetch card image right now.' });
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Unable to fetch card image right now.' });
+      }
     }
   });
 

@@ -1128,15 +1128,26 @@ export function PortfolioView({
 
   const commitQuickQueueAsWishlist = () => {
     if (!activeFolder || quickQueue.length === 0) return;
-    const validQueue = quickQueue.filter((q) => {
-      const v = variantMap.get(q.variantId);
-      return Boolean(v && isVariantAvailableInEdition(v, quickAddEdition));
-    });
-    if (validQueue.length === 0) return;
+    const resolvedQueue = quickQueue
+      .map((q) => {
+        const v = variantMap.get(q.variantId);
+        if (!v) return null;
+        let ed = quickAddEdition;
+        if (!isVariantAvailableInEdition(v, ed)) {
+          const alt: CardEdition = ed === 'JP' ? 'EN' : 'JP';
+          if (isVariantAvailableInEdition(v, alt)) {
+            ed = alt;
+          }
+        }
+        return { ...q, edition: ed };
+      })
+      .filter((q): q is NonNullable<typeof q> => q !== null);
+
+    if (resolvedQueue.length === 0) return;
     onUpsertWishlistCards(
-      validQueue.map((q) => ({
+      resolvedQueue.map((q) => ({
         variantId: q.variantId,
-        edition: quickAddEdition,
+        edition: q.edition,
         quantity: q.quantity,
         folderId: activeFolder.id,
       }))
@@ -1148,24 +1159,30 @@ export function PortfolioView({
 
   const commitQuickQueueAsOwned = () => {
     if (!activeFolder || quickQueue.length === 0) return;
-    const validQueue = quickQueue.filter((q) => {
-      const v = variantMap.get(q.variantId);
-      return Boolean(v && isVariantAvailableInEdition(v, quickAddEdition));
-    });
-    if (validQueue.length === 0) return;
-    onBulkAddPortfolio(
-      validQueue.map((q) => {
+    const resolvedQueue = quickQueue
+      .map((q) => {
         const v = variantMap.get(q.variantId);
-        const p = v ? computeVariantPrices(v, rates, quickAddEdition) : null;
+        if (!v) return null;
+        let ed = quickAddEdition;
+        if (!isVariantAvailableInEdition(v, ed)) {
+          const alt: CardEdition = ed === 'JP' ? 'EN' : 'JP';
+          if (isVariantAvailableInEdition(v, alt)) {
+            ed = alt;
+          }
+        }
+        const p = computeVariantPrices(v, rates, ed);
         return {
           variantId: q.variantId,
-          edition: quickAddEdition,
+          edition: ed,
           quantity: q.quantity,
           buyPriceIdr: p?.primaryIdr ?? 0,
           folderId: activeFolder.id,
         };
       })
-    );
+      .filter((q): q is NonNullable<typeof q> => q !== null);
+
+    if (resolvedQueue.length === 0) return;
+    onBulkAddPortfolio(resolvedQueue);
     setQuickQueue([]);
     setQuickAddQuery('');
     setQuickAddOpen(false);

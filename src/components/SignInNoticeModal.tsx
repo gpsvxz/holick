@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Clock, LogIn, ShieldAlert, X } from 'lucide-react';
+import { mountGoogleSignInButton } from '../utils/googleAuth';
 
 interface SignInNoticeModalProps {
   open: boolean;
@@ -15,12 +16,27 @@ export function SignInNoticeModal({
   onConfirmSignIn,
 }: SignInNoticeModalProps) {
   const [acknowledged, setAcknowledged] = useState(false);
+  const gBtnRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) {
       setAcknowledged(false);
     }
   }, [open]);
+
+  useEffect(() => {
+    if (!open || !acknowledged || !gBtnRef.current) return;
+    const cleanup = mountGoogleSignInButton(
+      gBtnRef.current,
+      () => {
+        onClose();
+      },
+      (err) => {
+        console.warn('In-app Google Sign-In error:', err);
+      }
+    );
+    return cleanup;
+  }, [open, acknowledged, onClose]);
 
   if (!open) return null;
 
@@ -104,23 +120,27 @@ export function SignInNoticeModal({
           </label>
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 px-5 py-3.5">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/40 px-5 py-3.5">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-lg border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            className="rounded-lg border border-slate-300 dark:border-slate-700 px-3.5 py-2 text-xs font-semibold text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer text-center"
           >
             Cancel
           </button>
-          <button
-            type="button"
-            disabled={!acknowledged || signingIn}
-            onClick={onConfirmSignIn}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
-          >
-            <LogIn className="h-3.5 w-3.5" />
-            <span>{signingIn ? 'Signing in...' : 'Continue with Google Sign-In'}</span>
-          </button>
+
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+            {acknowledged && <div ref={gBtnRef} className="flex justify-center" />}
+            <button
+              type="button"
+              disabled={!acknowledged || signingIn}
+              onClick={onConfirmSignIn}
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-sky-600 hover:bg-sky-700 disabled:opacity-40 px-4 py-2 text-xs font-semibold text-white transition-colors cursor-pointer"
+            >
+              <LogIn className="h-3.5 w-3.5" />
+              <span>{signingIn ? 'Signing in...' : 'Sign In with Google'}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

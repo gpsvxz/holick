@@ -838,19 +838,19 @@ export function MarketExplorer({
 
                     {/* Owned (inline editable) & Wishlist Copy Tallies */}
                     <div
-                      className="grid grid-cols-2 gap-1.5 border-t border-slate-100 dark:border-slate-800/80 pt-1.5 font-mono text-[10px] tabular-nums"
+                      className="flex flex-wrap items-stretch gap-1.5 border-t border-slate-100 dark:border-slate-800/80 pt-1.5 font-mono text-[10px] tabular-nums"
                       onClick={(e) => e.stopPropagation()}
                     >
                       <div
                         title={ownedSplitTitle}
-                        className={`flex items-center justify-between rounded-md border px-1.5 py-0.5 ${
+                        className={`flex flex-1 min-w-[96px] items-center justify-between gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 ${
                           isOwned
                             ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 font-bold'
                             : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400'
                         }`}
                       >
-                        <span>Have</span>
-                        <div className="inline-flex items-center gap-0.5">
+                        <span className="truncate">Have</span>
+                        <div className="inline-flex shrink-0 items-center gap-0.5">
                           {isOwned && (
                             <button
                               type="button"
@@ -862,7 +862,7 @@ export function MarketExplorer({
                                   actionEdition
                                 )
                               }
-                              className="flex h-4 w-4 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
+                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 cursor-pointer"
                             >
                               <Minus className="h-2.5 w-2.5" />
                             </button>
@@ -881,7 +881,7 @@ export function MarketExplorer({
                                 actionEdition
                               );
                             }}
-                            className="flex h-4 w-4 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
+                            className="flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-emerald-500/20 disabled:opacity-35 disabled:cursor-not-allowed cursor-pointer"
                           >
                             <Plus className="h-2.5 w-2.5" />
                           </button>
@@ -902,7 +902,7 @@ export function MarketExplorer({
                           if (!isWished && !canAddVariant) return;
                           onToggleWishlist(variant, actionEdition);
                         }}
-                        className={`flex items-center justify-between rounded-md border px-1.5 py-0.5 transition-colors ${
+                        className={`flex flex-1 min-w-[60px] items-center justify-between gap-1 overflow-hidden rounded-md border px-1.5 py-0.5 transition-colors ${
                           isWished
                             ? 'border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 font-bold hover:bg-rose-500/15 cursor-pointer'
                             : !canAddVariant
@@ -910,11 +910,11 @@ export function MarketExplorer({
                               : 'border-slate-200/80 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500 dark:text-slate-400 hover:border-rose-400 hover:text-rose-600 dark:hover:text-rose-300 cursor-pointer'
                         }`}
                       >
-                        <span className="inline-flex items-center gap-1">
+                        <span className="inline-flex shrink-0 items-center gap-1">
                           <Heart className={`h-2.5 w-2.5 ${isWished ? 'fill-current' : ''}`} />
                           <span>Wish</span>
                         </span>
-                        <span>{wishCount}</span>
+                        <span className="shrink-0">{wishCount}</span>
                       </button>
                     </div>
                   </div>

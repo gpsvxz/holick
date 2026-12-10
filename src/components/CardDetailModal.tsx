@@ -148,9 +148,15 @@ export function CardDetailModal({
   useEffect(() => {
     if (!variant) return;
     setArtLang(preferredLang);
-    const defaultEd: CardEdition = preferredLang === 'en' ? 'EN' : 'JP';
-    setEdition(defaultEd);
-    const p = computeVariantPrices(variant, rates, defaultEd);
+    const { hasJp, hasEn } = getVariantAvailability(variant);
+    let chosenEd: CardEdition = preferredLang === 'en' ? 'EN' : 'JP';
+    if (chosenEd === 'EN' && !hasEn && hasJp) {
+      chosenEd = 'JP';
+    } else if (chosenEd === 'JP' && !hasJp && hasEn) {
+      chosenEd = 'EN';
+    }
+    setEdition(chosenEd);
+    const p = computeVariantPrices(variant, rates, chosenEd);
     setBuyPriceIdr(p.primaryIdr ?? 0);
     setImageLoadedOverride(false);
   }, [variant, preferredLang, rates]);
@@ -1041,29 +1047,41 @@ export function CardDetailModal({
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              disabled={!isEditionAvailable}
-                              title={!isEditionAvailable ? `Not available in ${edition} variant` : undefined}
-                              onClick={() => {
-                                if (!isEditionAvailable) return;
-                                onAddToPortfolio({
-                                  variantId: variant.id,
-                                  edition,
-                                  quantity: 1,
-                                  buyPriceIdr: Math.max(0, buyPriceIdr),
-                                  folderId: f.id,
-                                });
-                              }}
-                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors shrink-0 ${
-                                isEditionAvailable
-                                  ? 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer'
-                                  : 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45 cursor-not-allowed'
-                              }`}
-                            >
-                              <Plus className="h-3 w-3" />
-                              <span>{isEditionAvailable ? 'Add' : 'N/A'}</span>
-                            </button>
+                            (() => {
+                              const canAdd = isEditionAvailable || hasAlternateEdition;
+                              const effectiveEdition = isEditionAvailable ? edition : alternateEdition;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={!canAdd}
+                                  title={
+                                    !canAdd
+                                      ? `Not available in JP or EN variant`
+                                      : !isEditionAvailable
+                                        ? `Card is only released in ${alternateEdition}. Click to add as ${alternateEdition}`
+                                        : undefined
+                                  }
+                                  onClick={() => {
+                                    if (!canAdd) return;
+                                    onAddToPortfolio({
+                                      variantId: variant.id,
+                                      edition: effectiveEdition,
+                                      quantity: 1,
+                                      buyPriceIdr: Math.max(0, buyPriceIdr),
+                                      folderId: f.id,
+                                    });
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors shrink-0 ${
+                                    canAdd
+                                      ? 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-emerald-500 hover:text-emerald-600 dark:hover:text-emerald-400 cursor-pointer'
+                                      : 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <Plus className="h-3 w-3" />
+                                  <span>{isEditionAvailable ? 'Add' : `Add (${alternateEdition})`}</span>
+                                </button>
+                              );
+                            })()
                           )}
                         </div>
                       );
@@ -1170,23 +1188,35 @@ export function CardDetailModal({
                               </button>
                             </div>
                           ) : (
-                            <button
-                              type="button"
-                              disabled={!isEditionAvailable}
-                              title={!isEditionAvailable ? `Not available in ${edition} variant` : undefined}
-                              onClick={() => {
-                                if (!isEditionAvailable) return;
-                                onToggleWishlistInFolder(variant.id, edition, f.id);
-                              }}
-                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors shrink-0 ${
-                                isEditionAvailable
-                                  ? 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-rose-400 hover:text-rose-500 cursor-pointer'
-                                  : 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45 cursor-not-allowed'
-                              }`}
-                            >
-                              <Heart className="h-3 w-3" />
-                              <span>{isEditionAvailable ? '+ Add' : 'N/A'}</span>
-                            </button>
+                            (() => {
+                              const canWish = isEditionAvailable || hasAlternateEdition;
+                              const effectiveEdition = isEditionAvailable ? edition : alternateEdition;
+                              return (
+                                <button
+                                  type="button"
+                                  disabled={!canWish}
+                                  title={
+                                    !canWish
+                                      ? `Not available in JP or EN variant`
+                                      : !isEditionAvailable
+                                        ? `Card is only released in ${alternateEdition}. Click to wishlist as ${alternateEdition}`
+                                        : undefined
+                                  }
+                                  onClick={() => {
+                                    if (!canWish) return;
+                                    onToggleWishlistInFolder(variant.id, effectiveEdition, f.id);
+                                  }}
+                                  className={`inline-flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] font-semibold transition-colors shrink-0 ${
+                                    canWish
+                                      ? 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:border-rose-400 hover:text-rose-500 cursor-pointer'
+                                      : 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-45 cursor-not-allowed'
+                                  }`}
+                                >
+                                  <Heart className="h-3 w-3" />
+                                  <span>{isEditionAvailable ? '+ Add' : `+ Add (${alternateEdition})`}</span>
+                                </button>
+                              );
+                            })()
                           )}
                         </div>
                       );
