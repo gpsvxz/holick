@@ -21,7 +21,8 @@ import {
   downloadTextFile,
   parseExternalCardData,
 } from '../utils/externalCardImport';
-import { computeVariantPrices, formatIdr, formatJpy, formatUsd } from '../utils/pricing';
+import { computeVariantPrices, formatIdrWithPrefs } from '../utils/pricing';
+import { useCurrency } from '../context/CurrencyContext';
 import { CardImage } from './CardImage';
 
 interface ExternalCardImportModalProps {
@@ -54,6 +55,7 @@ export function ExternalCardImportModal({
   onClearCustomCards,
   onExportCustomCards,
 }: ExternalCardImportModalProps) {
+  const { prefs: currencyPrefs } = useCurrency();
   const [activeTab, setActiveTab] = useState<ModalTab>('import');
 
   // Bulk import state
@@ -594,15 +596,21 @@ export function ExternalCardImportModal({
                                 {variant.cardNumber} · {variant.rarity} · {variant.setCode}
                               </div>
                             </div>
-                            <div className="text-right font-mono shrink-0">
-                              <div className="font-bold text-slate-950 dark:text-white">
-                                {formatIdr(prices.primaryIdr)}
-                              </div>
-                              <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                                {variant.priceJpy !== null ? formatJpy(variant.priceJpy) : '—'} /{' '}
-                                {variant.priceUsd !== null ? formatUsd(variant.priceUsd) : '—'}
-                              </div>
-                            </div>
+                            {(() => {
+                              const fmt = formatIdrWithPrefs(prices.primaryIdr, currencyPrefs, rates);
+                              return (
+                                <div className="text-right font-mono shrink-0">
+                                  <div className="font-bold text-slate-950 dark:text-white">
+                                    {fmt.primaryText}
+                                  </div>
+                                  {fmt.secondaryTexts.length > 0 && (
+                                    <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                      {fmt.secondaryTexts.map((s) => s.text).join(' / ')}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </div>
                         );
                       })}
@@ -931,15 +939,21 @@ export function ExternalCardImportModal({
                             {variant.cardNumber} · {variant.rarity} · {variant.setCode}
                           </div>
                         </div>
-                        <div className="text-right font-mono shrink-0">
-                          <div className="font-bold text-slate-950 dark:text-white">
-                            {formatIdr(prices.primaryIdr)}
-                          </div>
-                          <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                            {variant.priceJpy !== null ? formatJpy(variant.priceJpy) : '—'} /{' '}
-                            {variant.priceUsd !== null ? formatUsd(variant.priceUsd) : '—'}
-                          </div>
-                        </div>
+                        {(() => {
+                          const fmt = formatIdrWithPrefs(prices.primaryIdr, currencyPrefs, rates);
+                          return (
+                            <div className="text-right font-mono shrink-0">
+                              <div className="font-bold text-slate-950 dark:text-white">
+                                {fmt.primaryText}
+                              </div>
+                              {fmt.secondaryTexts.length > 0 && (
+                                <div className="text-[10px] text-slate-500 dark:text-slate-400">
+                                  {fmt.secondaryTexts.map((s) => s.text).join(' / ')}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <button
                           type="button"
                           aria-label={`Remove ${variant.nameEn}`}

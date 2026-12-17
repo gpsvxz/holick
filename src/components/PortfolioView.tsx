@@ -69,13 +69,18 @@ import {
   type PortfolioViewMode,
   type WishlistItem,
 } from '../types';
+import { useCurrency } from '../context/CurrencyContext';
 import {
   RARITY_RANK,
   compareCardsByNumberThenRarity,
   computeVariantPrices,
+  formatCurrencyAmount,
   formatIdr,
+  formatIdrInCurrency,
+  formatIdrWithPrefs,
   formatJpy,
   formatUsd,
+  getVariantUnitCurrencyAmount,
 } from '../utils/pricing';
 import {
   buildFolderTree,
@@ -93,6 +98,7 @@ import {
 } from '../utils/cardFilters';
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
+import { CurrencySelector } from './CurrencySelector';
 import { DeckInspectorModal } from './DeckInspectorModal';
 import { FOLDER_TOOLTIPS, HelpTooltip } from './HelpTooltip';
 import { NumericInput } from './NumericInput';
@@ -294,6 +300,10 @@ export function PortfolioView({
   onDownloadBackup,
   onRunUndoableBatch,
 }: PortfolioViewProps) {
+  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const secondaryCurrencies = orderedCurrencies.slice(1);
+  const fmtMoney = (idrVal: number | null | undefined, compact = false) =>
+    formatIdrInCurrency(idrVal, currencyPrefs.primary, rates, compact);
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [editionFilter, setEditionFilter] = useState<'all' | 'JP' | 'EN'>('all');
@@ -1727,7 +1737,7 @@ export function PortfolioView({
                   <div className="flex items-center justify-between font-mono text-[10px] text-slate-200 tabular-nums">
                     <span>{row.variant.cardNumber}</span>
                     <span className="font-bold text-sky-300">
-                      {formatIdr(row.totalMarketIdr, true)}
+                      {fmtMoney(row.totalMarketIdr, true)}
                     </span>
                   </div>
                 </div>
@@ -1788,7 +1798,29 @@ export function PortfolioView({
 
                 <div className="space-y-1.5 border-t border-slate-100 dark:border-slate-800 pt-2">
                   <div className="flex items-center justify-between font-mono text-xs font-bold tabular-nums text-slate-950 dark:text-white">
-                    <span>{formatIdr(row.totalMarketIdr, true)}</span>
+                    <div className="min-w-0">
+                      <div>{fmtMoney(row.totalMarketIdr, true)}</div>
+                      {secondaryCurrencies.length > 0 && (
+                        <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400 truncate">
+                          {secondaryCurrencies
+                            .map((c) => {
+                              const unit = getVariantUnitCurrencyAmount(
+                                row.unitMarketIdr,
+                                row.prices,
+                                row.item.edition,
+                                c,
+                                rates
+                              );
+                              return formatCurrencyAmount(
+                                unit !== null ? unit * row.item.quantity : null,
+                                c,
+                                true
+                              );
+                            })
+                            .join(' · ')}
+                        </div>
+                      )}
+                    </div>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -1946,7 +1978,7 @@ export function PortfolioView({
 
                 <div className="space-y-1.5 border-t border-rose-500/20 pt-2">
                   <div className="flex items-center justify-between font-mono text-xs font-bold tabular-nums text-rose-600 dark:text-rose-400">
-                    <span>{formatIdr(w.totalMarketIdr, true)}</span>
+                    <span>{fmtMoney(w.totalMarketIdr, true)}</span>
                     <div className="flex items-center gap-1">
                       <button
                         type="button"
@@ -2155,12 +2187,15 @@ export function PortfolioView({
                 </button>
               </div>
 
-              <div className="w-24 text-right font-mono tabular-nums">
+              <div className="w-28 text-right font-mono tabular-nums">
                 <div className="font-bold text-slate-950 dark:text-white">
-                  {formatIdr(row.totalMarketIdr, true)}
+                  {fmtMoney(row.totalMarketIdr, true)}
                 </div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                  @{formatIdr(row.unitMarketIdr, true)}
+                  @{fmtMoney(row.unitMarketIdr, true)}
+                  {secondaryCurrencies.length > 0 && (
+                    <span> · {formatIdrInCurrency(row.totalMarketIdr, secondaryCurrencies[0], rates, true)}</span>
+                  )}
                 </div>
               </div>
 
@@ -2260,7 +2295,7 @@ export function PortfolioView({
                 ×{w.qty}
               </span>
               <span className="w-24 text-right font-mono font-bold text-rose-600 dark:text-rose-400 tabular-nums">
-                {formatIdr(w.totalMarketIdr, true)}
+                {fmtMoney(w.totalMarketIdr, true)}
               </span>
               {gapMatch?.kind === 'exact' && (
                 <button
@@ -2472,17 +2507,31 @@ export function PortfolioView({
 
                 <td className="py-2.5 px-2 text-right whitespace-nowrap">
                   <div className="font-mono font-semibold tabular-nums text-slate-900 dark:text-slate-100">
-                    {formatIdr(row.unitMarketIdr)}
+                    {fmtMoney(row.unitMarketIdr)}
                   </div>
-                  <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
-                    {row.prices.primarySource === 'US'
-                      ? formatUsd(row.prices.usUsd)
-                      : formatJpy(row.prices.jpJpy)}
-                  </div>
+                  {secondaryCurrencies.length > 0 && (
+                    <div className="font-mono text-[10px] tabular-nums text-slate-500 dark:text-slate-400">
+                      {secondaryCurrencies
+                        .map((c) =>
+                          formatCurrencyAmount(
+                            getVariantUnitCurrencyAmount(
+                              row.unitMarketIdr,
+                              row.prices,
+                              row.item.edition,
+                              c,
+                              rates
+                            ),
+                            c,
+                            true
+                          )
+                        )
+                        .join(' · ')}
+                    </div>
+                  )}
                 </td>
 
                 <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums text-slate-950 dark:text-white whitespace-nowrap">
-                  {formatIdr(row.totalMarketIdr)}
+                  {fmtMoney(row.totalMarketIdr)}
                 </td>
 
                 <td className="py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap">
@@ -2496,7 +2545,7 @@ export function PortfolioView({
                     }
                   >
                     {row.pnlIdr > 0 ? '+' : ''}
-                    {formatIdr(row.pnlIdr, true)}
+                    {fmtMoney(row.pnlIdr, true)}
                   </div>
                   {row.totalCostIdr > 0 && (
                     <div className="text-[10px] text-slate-500 dark:text-slate-400">
@@ -2633,15 +2682,15 @@ export function PortfolioView({
                 </td>
 
                 <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                  {w.item.targetPriceIdr ? formatIdr(w.item.targetPriceIdr) : '—'}
+                  {w.item.targetPriceIdr ? fmtMoney(w.item.targetPriceIdr) : '—'}
                 </td>
 
                 <td className="py-2.5 px-2 text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
-                  {formatIdr(w.unitMarketIdr)}
+                  {fmtMoney(w.unitMarketIdr)}
                 </td>
 
                 <td className="py-2.5 px-2 text-right font-mono font-bold tabular-nums text-rose-600 dark:text-rose-400 whitespace-nowrap">
-                  {formatIdr(w.totalMarketIdr)}
+                  {fmtMoney(w.totalMarketIdr)}
                 </td>
 
                 <td className="py-2.5 px-2 text-right whitespace-nowrap">
@@ -2806,7 +2855,7 @@ export function PortfolioView({
                           {row.variant.nameEn}
                         </div>
                         <div className="truncate font-mono text-[10px] text-slate-500 dark:text-slate-400 tabular-nums">
-                          {formatIdr(row.totalMarketIdr, true)}
+                          {fmtMoney(row.totalMarketIdr, true)}
                           {(effectiveFolderId === 'all' ||
                             (showingRolledUpSubfolders &&
                               row.item.folderId !== effectiveFolderId)) && (
@@ -2965,6 +3014,7 @@ export function PortfolioView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <CurrencySelector variant="inline" align="right" />
           <button
             type="button"
             onClick={onOpenDeckImport}
@@ -3183,7 +3233,7 @@ export function PortfolioView({
                   </div>
                 </button>
                 <span className="font-mono text-[11px] font-semibold tabular-nums text-slate-700 dark:text-slate-300 shrink-0">
-                  {formatIdr(allActiveSummary.valueIdr, true)}
+                  {fmtMoney(allActiveSummary.valueIdr, true)}
                 </span>
               </div>
 
@@ -3409,16 +3459,14 @@ export function PortfolioView({
                       )}
                       <span
                         className={`font-mono text-[11px] font-semibold tabular-nums shrink-0 ${
-                          isStaples
-                            ? 'text-indigo-600 dark:text-indigo-400'
-                            : isProxy
+                          isStaples || isProxy || isSold
                             ? 'text-violet-600 dark:text-violet-400'
                             : 'text-slate-700 dark:text-slate-300'
                         }`}
                       >
                         {isStaples || isProxy
                           ? 'Not counted'
-                          : formatIdr(rollup.totalOwnedValueIdr, true)}
+                          : fmtMoney(rollup.totalOwnedValueIdr, true)}
                       </span>
                     </div>
                   </div>
@@ -3435,11 +3483,7 @@ export function PortfolioView({
             className={`rounded-xl border p-4 sm:p-5 space-y-4 ${
               activeFolder?.id === DEFAULT_FOLDER_ID
                 ? 'border-amber-400/60 dark:border-amber-500/40 border-l-4 border-l-amber-500 bg-amber-50/40 dark:bg-[#111827]'
-                : isStaplesFolder
-                ? 'border-indigo-400/60 dark:border-indigo-500/40 border-l-4 border-l-indigo-500 bg-indigo-50/40 dark:bg-[#111827]'
-                : isSoldFolder
-                ? 'border-emerald-400/60 dark:border-emerald-500/40 border-l-4 border-l-emerald-500 bg-emerald-50/40 dark:bg-[#111827]'
-                : isProxyFolder
+                : isStaplesFolder || isSoldFolder || isProxyFolder
                 ? 'border-violet-400/60 dark:border-violet-500/40 border-l-4 border-l-violet-500 bg-violet-50/30 dark:bg-[#111827]'
                 : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827]'
             }`}
@@ -3754,7 +3798,7 @@ export function PortfolioView({
                       disabled={importBusy || (folderCopyCounts.get(STAPLES_FOLDER_ID) ?? 0) === 0}
                       onClick={() => setStapleImportSourceId(STAPLES_FOLDER_ID)}
                       title="Preview and copy missing cards from Support Staples into this folder"
-                      className="inline-flex items-center gap-1.5 rounded-lg border border-indigo-500/40 bg-indigo-500/10 px-2.5 py-2 text-xs font-semibold text-indigo-700 dark:text-indigo-300 hover:bg-indigo-500/20 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-violet-500/40 bg-violet-500/10 px-2.5 py-2 text-xs font-semibold text-violet-700 dark:text-violet-300 hover:bg-violet-500/20 disabled:opacity-40 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       <PackagePlus className="h-3.5 w-3.5" />
                       <span>
@@ -3961,7 +4005,7 @@ export function PortfolioView({
                               </div>
                               <div className="font-mono text-[10px] text-slate-500 dark:text-slate-400">
                                 {v.cardNumber} · {v.rarity} · {v.cardTypeLabel} ·{' '}
-                                {formatIdr(p.primaryIdr, true)}
+                                {fmtMoney(p.primaryIdr, true)}
                               </div>
                             </div>
                           </div>
@@ -4017,7 +4061,7 @@ export function PortfolioView({
                     <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                       <span className="font-semibold text-slate-950 dark:text-white font-mono tabular-nums">
                         Queued: {quickQueueSummary.totalCards} cards ({quickQueue.length} unique) ·{' '}
-                        {formatIdr(quickQueueSummary.totalIdr)}
+                        {fmtMoney(quickQueueSummary.totalIdr)}
                       </span>
                       <button
                         type="button"
@@ -4214,16 +4258,16 @@ export function PortfolioView({
                 {summaryCollapsed && (
                   <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                     {isStaplesFolder
-                      ? `Rp 0 portfolio · ${totals.templateCopies} staple template (Ref ${formatIdr(
+                      ? `${formatCurrencyAmount(0, currencyPrefs.primary)} portfolio · ${totals.templateCopies} staple template (Ref ${fmtMoney(
                           totals.templateReferenceIdr,
                           true
                         )})`
                       : isProxyFolder
-                      ? `Rp 0 portfolio · ${totals.proxyCopies} proxy (Ref ${formatIdr(
+                      ? `${formatCurrencyAmount(0, currencyPrefs.primary)} portfolio · ${totals.proxyCopies} proxy (Ref ${fmtMoney(
                           totals.proxyReferenceIdr,
                           true
                         )})`
-                      : `${formatIdr(totals.marketIdr)} · ${totals.copies} ${
+                      : `${fmtMoney(totals.marketIdr)} · ${totals.copies} ${
                           isSoldFolder ? 'sold' : 'owned'
                         }${
                           !isSoldFolder && totals.wishlistCopies > 0
@@ -4248,21 +4292,33 @@ export function PortfolioView({
                 <div className="p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     {isSoldFolder
-                      ? 'Sold Market Reference (IDR)'
+                      ? `Sold Market Reference (${currencyPrefs.primary.toUpperCase()})`
                       : isStaplesFolder || isProxyFolder
-                      ? 'Portfolio Value (IDR)'
-                      : 'Owned Value (IDR)'}
+                      ? `Portfolio Value (${currencyPrefs.primary.toUpperCase()})`
+                      : `Owned Value (${currencyPrefs.primary.toUpperCase()})`}
                   </div>
                   <div className="mt-1.5 font-mono text-xl font-bold tabular-nums text-slate-950 dark:text-white">
-                    {formatIdr(totals.marketIdr)}
+                    {fmtMoney(totals.marketIdr)}
                   </div>
-                  <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
-                    {isStaplesFolder
-                      ? `Ref value: ${formatIdr(totals.templateReferenceIdr, true)} (not added)`
-                      : isProxyFolder
-                      ? `Ref value: ${formatIdr(totals.proxyReferenceIdr, true)} (proxy)`
-                      : `JP ${formatIdr(totals.jpValueIdr, true)} · EN ${formatIdr(totals.enValueIdr, true)}`}
-                  </div>
+                  {(() => {
+                    const extra = formatIdrWithPrefs(totals.marketIdr, currencyPrefs, rates).secondaryTexts;
+                    return (
+                      <>
+                        {extra.length > 0 && !isStaplesFolder && !isProxyFolder && (
+                          <div className="mt-0.5 font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                            {extra.map((s) => s.text).join(' · ')}
+                          </div>
+                        )}
+                        <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                          {isStaplesFolder
+                            ? `Ref value: ${fmtMoney(totals.templateReferenceIdr, true)} (not added)`
+                            : isProxyFolder
+                            ? `Ref value: ${fmtMoney(totals.proxyReferenceIdr, true)} (proxy)`
+                            : `JP ${fmtMoney(totals.jpValueIdr, true)} · EN ${fmtMoney(totals.enValueIdr, true)}`}
+                        </div>
+                      </>
+                    );
+                  })()}
                 </div>
 
                 <div className="p-4">
@@ -4288,7 +4344,7 @@ export function PortfolioView({
                       ? 'Excluded'
                       : isProxyFolder
                       ? 'Proxy'
-                      : `${totals.pnlIdr > 0 ? '+' : ''}${formatIdr(totals.pnlIdr)}`}
+                      : `${totals.pnlIdr > 0 ? '+' : ''}${fmtMoney(totals.pnlIdr)}`}
                   </div>
                   <div className="mt-1 font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                     {isStaplesFolder
@@ -4296,7 +4352,7 @@ export function PortfolioView({
                       : isProxyFolder
                       ? 'Not counted as owned or shown in Market Catalog'
                       : totals.costIdr > 0
-                      ? `${totals.pnlPct >= 0 ? '+' : ''}${totals.pnlPct.toFixed(1)}% vs ${formatIdr(totals.costIdr, true)}`
+                      ? `${totals.pnlPct >= 0 ? '+' : ''}${totals.pnlPct.toFixed(1)}% vs ${fmtMoney(totals.costIdr, true)}`
                       : 'Track cost in Table view'}
                   </div>
                 </div>
@@ -4332,7 +4388,7 @@ export function PortfolioView({
                 <div className="p-4">
                   <div className="text-xs text-slate-500 dark:text-slate-400">
                     {isSoldFolder
-                      ? 'Logged Cost Basis (IDR)'
+                      ? `Logged Cost Basis (${currencyPrefs.primary.toUpperCase()})`
                       : isStaplesFolder
                       ? 'Template Wishlist Ref'
                       : 'Missing Cost to Complete'}
@@ -4345,10 +4401,10 @@ export function PortfolioView({
                     }`}
                   >
                     {isSoldFolder
-                      ? formatIdr(totals.costIdr)
+                      ? fmtMoney(totals.costIdr)
                       : totals.wishlistCopies > 0
-                      ? formatIdr(totals.wishlistCostIdr)
-                      : 'Rp 0'}
+                      ? fmtMoney(totals.wishlistCostIdr)
+                      : formatCurrencyAmount(0, currencyPrefs.primary)}
                   </div>
                   <div className="mt-1 text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
                     {isSoldFolder
@@ -4705,7 +4761,7 @@ export function PortfolioView({
                           type="button"
                           disabled={selectedItemIds.size === 0}
                           onClick={() => handleBulkMoveSubmit(SOLD_FOLDER_ID)}
-                          className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 px-3 py-1.5 font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                          className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 hover:bg-violet-700 disabled:opacity-40 px-3 py-1.5 font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
                         >
                           <Tag className="h-3.5 w-3.5" />
                           <span>Mark Sold</span>
@@ -4781,19 +4837,28 @@ export function PortfolioView({
                               </div>
                               <div className="font-mono text-lg font-bold tabular-nums text-slate-950 dark:text-white">
                                 {isStaplesFolder
-                                  ? `${totals.templateCopies} staple template · Rp 0 portfolio`
+                                  ? `${totals.templateCopies} staple template · ${formatCurrencyAmount(0, currencyPrefs.primary)} portfolio`
                                   : isProxyFolder
-                                  ? `${totals.proxyCopies} proxy · Rp 0 portfolio`
-                                  : `${totals.copies} ${isSoldFolder ? 'sold' : 'owned'} · ${formatIdr(
+                                  ? `${totals.proxyCopies} proxy · ${formatCurrencyAmount(0, currencyPrefs.primary)} portfolio`
+                                  : `${totals.copies} ${isSoldFolder ? 'sold' : 'owned'} · ${fmtMoney(
                                       totals.marketIdr
                                     )}`}
                               </div>
                               <div className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
                                 {isStaplesFolder
-                                  ? `Ref market value: ${formatIdr(totals.templateReferenceIdr)} (excluded from totals)`
+                                  ? `Ref market value: ${fmtMoney(totals.templateReferenceIdr)} (excluded from totals)`
                                   : isProxyFolder
-                                  ? `Ref market value: ${formatIdr(totals.proxyReferenceIdr)} (excluded from owned & totals)`
-                                  : `JP ${formatJpy(totals.totalJpy)} · US ${formatUsd(totals.totalUsd)}`}
+                                  ? `Ref market value: ${fmtMoney(totals.proxyReferenceIdr)} (excluded from owned & totals)`
+                                  : orderedCurrencies
+                                      .filter((c) => c !== currencyPrefs.primary)
+                                      .map((c) =>
+                                        c === 'idr'
+                                          ? formatIdr(totals.marketIdr)
+                                          : c === 'jpy'
+                                            ? `JP ${formatJpy(totals.totalJpy)}`
+                                            : `US ${formatUsd(totals.totalUsd)}`
+                                      )
+                                      .join(' · ') || `${totals.unique} unique`}
                               </div>
                             </div>
                           </div>
@@ -4969,10 +5034,10 @@ export function PortfolioView({
 
                             <div className="flex items-center gap-3">
                               <span className="font-mono text-xs font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                                {formatIdr(secOwnedIdr, true)}
+                                {fmtMoney(secOwnedIdr, true)}
                                 {secWishIdr > 0 && (
                                   <span className="ml-1.5 text-rose-500 dark:text-rose-400">
-                                    (+{formatIdr(secWishIdr, true)} missing)
+                                    (+{fmtMoney(secWishIdr, true)} missing)
                                   </span>
                                 )}
                               </span>
@@ -5038,7 +5103,9 @@ export function PortfolioView({
                     <div className="grid grid-cols-1 xl:grid-cols-2 divide-y xl:divide-y-0 xl:divide-x divide-slate-100 dark:divide-slate-800 border-t border-slate-100 dark:border-slate-800">
                       <div className="p-5">
                         <h3 className="font-display text-sm font-bold text-slate-950 dark:text-white">
-                          {isSoldFolder ? 'Sold Value by Set (IDR)' : 'Owned Value by Set (IDR)'}
+                          {isSoldFolder
+                            ? `Sold Value by Set (${currencyPrefs.primary.toUpperCase()})`
+                            : `Owned Value by Set (${currencyPrefs.primary.toUpperCase()})`}
                         </h3>
                         <div className="mt-4 h-48 w-full">
                           <ResponsiveContainer width="100%" height="100%">
@@ -5063,7 +5130,7 @@ export function PortfolioView({
                               />
                               <YAxis
                                 tickFormatter={(v: number) =>
-                                  formatIdr(v, true).replace('Rp ', '')
+                                  fmtMoney(v, true).replace('Rp ', '')
                                 }
                                 tick={{
                                   fill: chartTextColor,
@@ -5088,7 +5155,7 @@ export function PortfolioView({
                                   borderRadius: '8px',
                                   fontSize: '12px',
                                 }}
-                                formatter={(v: unknown) => [formatIdr(Number(v)), 'Market Value']}
+                                formatter={(v: unknown) => [fmtMoney(Number(v)), 'Market Value']}
                               />
                               <Bar dataKey="valueIdr" fill="#0EA5E9" radius={[4, 4, 0, 0]} />
                             </BarChart>
@@ -5099,8 +5166,8 @@ export function PortfolioView({
                       <div className="p-5">
                         <h3 className="font-display text-sm font-bold text-slate-950 dark:text-white">
                           {isSoldFolder
-                            ? 'Sold Value by Rarity (IDR)'
-                            : 'Owned Value by Rarity (IDR)'}
+                            ? `Sold Value by Rarity (${currencyPrefs.primary.toUpperCase()})`
+                            : `Owned Value by Rarity (${currencyPrefs.primary.toUpperCase()})`}
                         </h3>
                         <div className="mt-4 h-48 w-full">
                           <ResponsiveContainer width="100%" height="100%">
@@ -5117,7 +5184,7 @@ export function PortfolioView({
                               <XAxis
                                 type="number"
                                 tickFormatter={(v: number) =>
-                                  formatIdr(v, true).replace('Rp ', '')
+                                  fmtMoney(v, true).replace('Rp ', '')
                                 }
                                 tick={{
                                   fill: chartTextColor,
@@ -5150,7 +5217,7 @@ export function PortfolioView({
                                   borderRadius: '8px',
                                   fontSize: '12px',
                                 }}
-                                formatter={(v: unknown) => [formatIdr(Number(v)), 'Rarity Value']}
+                                formatter={(v: unknown) => [fmtMoney(Number(v)), 'Rarity Value']}
                               />
                               <Bar dataKey="valueIdr" fill="#10B981" radius={[0, 4, 4, 0]} />
                             </BarChart>

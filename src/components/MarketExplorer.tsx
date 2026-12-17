@@ -10,6 +10,7 @@ import {
   Store,
   X,
 } from 'lucide-react';
+import { useCurrency } from '../context/CurrencyContext';
 import type { CardEdition, CardVariant, ExchangeRates, ProductInfo } from '../types';
 import {
   COLOR_DOT_STYLES,
@@ -18,7 +19,9 @@ import {
   RARITY_RANK,
   compareCardsByNumberThenRarity,
   computeVariantPrices,
+  formatCurrencyAmount,
   formatIdr,
+  formatIdrInCurrency,
   formatJpy,
   formatUsd,
 } from '../utils/pricing';
@@ -38,6 +41,7 @@ import {
   isVariantAvailableInEdition,
 } from './CardBadges';
 import { CardImage } from './CardImage';
+import { CurrencySelector } from './CurrencySelector';
 import { SetTrackerView } from './SetTrackerView';
 
 export interface VariantCountBreakdown {
@@ -107,6 +111,7 @@ export function MarketExplorer({
   onToggleWishlist,
   onWishlistAllMissing,
 }: MarketExplorerProps) {
+  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
   const [explorerTab, setExplorerTab] = useState<'catalog' | 'sets'>('catalog');
   const [query, setQuery] = useState(initialQuery);
   const [setCode, setSetCode] = useState(initialSet);
@@ -420,61 +425,64 @@ export function MarketExplorer({
           </p>
         </div>
 
-        {explorerTab === 'catalog' && (
-          <div className="flex flex-wrap items-center gap-2.5">
-            <div className="relative flex-1 sm:w-80">
-              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => {
-                  setQuery(e.target.value);
-                  setVisibleCount(PAGE_SIZE);
-                }}
-                placeholder="Search name, JP name, hBP01-001, #Gen 3..."
-                aria-label="Search cards"
-                className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-9 pr-8 text-sm text-slate-950 dark:text-white placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
-              />
-              {query && (
+        <div className="flex flex-wrap items-center gap-2.5">
+          <CurrencySelector variant="inline" align="right" />
+          {explorerTab === 'catalog' && (
+            <>
+              <div className="relative flex-1 sm:w-80">
+                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => {
+                    setQuery(e.target.value);
+                    setVisibleCount(PAGE_SIZE);
+                  }}
+                  placeholder="Search name, JP name, hBP01-001, #Gen 3..."
+                  aria-label="Search cards"
+                  className="w-full rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 py-2 pl-9 pr-8 text-sm text-slate-950 dark:text-white placeholder:text-slate-400 focus:border-sky-500 focus:outline-none focus:ring-2 focus:ring-sky-500/20"
+                />
+                {query && (
+                  <button
+                    type="button"
+                    onClick={() => setQuery('')}
+                    aria-label="Clear search"
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1">
                 <button
                   type="button"
-                  onClick={() => setQuery('')}
-                  aria-label="Clear search"
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                  onClick={() => setViewMode('grid')}
+                  aria-label="Card grid view"
+                  className={`rounded-md p-1.5 transition-colors cursor-pointer ${
+                    viewMode === 'grid'
+                      ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
                 >
-                  <X className="h-4 w-4" />
+                  <LayoutGrid className="h-4 w-4" />
                 </button>
-              )}
-            </div>
-
-            <div className="flex items-center rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-slate-900 p-1">
-              <button
-                type="button"
-                onClick={() => setViewMode('grid')}
-                aria-label="Card grid view"
-                className={`rounded-md p-1.5 transition-colors cursor-pointer ${
-                  viewMode === 'grid'
-                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <LayoutGrid className="h-4 w-4" />
-              </button>
-              <button
-                type="button"
-                onClick={() => setViewMode('table')}
-                aria-label="Compact price table view"
-                className={`rounded-md p-1.5 transition-colors cursor-pointer ${
-                  viewMode === 'table'
-                    ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
-                    : 'text-slate-500 dark:text-slate-400'
-                }`}
-              >
-                <List className="h-4 w-4" />
-              </button>
-            </div>
-          </div>
-        )}
+                <button
+                  type="button"
+                  onClick={() => setViewMode('table')}
+                  aria-label="Compact price table view"
+                  className={`rounded-md p-1.5 transition-colors cursor-pointer ${
+                    viewMode === 'table'
+                      ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
+                      : 'text-slate-500 dark:text-slate-400'
+                  }`}
+                >
+                  <List className="h-4 w-4" />
+                </button>
+              </div>
+            </>
+          )}
+        </div>
       </div>
 
       {explorerTab === 'sets' ? (
@@ -787,51 +795,106 @@ export function MarketExplorer({
                         <div className="space-y-1">
                           <div className="flex items-baseline justify-between gap-1 font-mono tabular-nums">
                             <span className="text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                              JP {formatJpy(prices.jpJpy)}
+                              JP{' '}
+                              {currencyPrefs.visible.jpy
+                                ? formatJpy(prices.jpJpy)
+                                : currencyPrefs.visible.usd
+                                  ? formatIdrInCurrency(prices.jpIdr, 'usd', rates)
+                                  : ''}
                             </span>
-                            <span className="text-xs font-bold text-slate-950 dark:text-white">
-                              {formatIdr(prices.jpIdr)}
-                            </span>
+                            {currencyPrefs.visible.idr && (
+                              <span className="text-xs font-bold text-slate-950 dark:text-white">
+                                {formatIdr(prices.jpIdr)}
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-baseline justify-between gap-1 font-mono tabular-nums">
                             <span className="text-[10px] font-bold text-blue-600 dark:text-blue-400">
-                              EN {formatUsd(prices.usUsd)}
+                              EN{' '}
+                              {currencyPrefs.visible.usd
+                                ? formatUsd(prices.usUsd)
+                                : currencyPrefs.visible.jpy
+                                  ? formatIdrInCurrency(prices.usIdr, 'jpy', rates)
+                                  : ''}
                             </span>
-                            <span className="text-xs font-bold text-slate-950 dark:text-white">
-                              {formatIdr(prices.usIdr)}
-                            </span>
+                            {currencyPrefs.visible.idr && (
+                              <span className="text-xs font-bold text-slate-950 dark:text-white">
+                                {formatIdr(prices.usIdr)}
+                              </span>
+                            )}
                           </div>
                         </div>
                       ) : (
-                        <>
-                          <div className="font-mono text-sm font-bold tabular-nums text-slate-950 dark:text-white">
-                            {formatIdr(
-                              activePriceHighlight === 'en'
-                                ? prices.usIdr ?? prices.primaryIdr
-                                : prices.jpIdr ?? prices.primaryIdr
-                            )}
-                          </div>
-                          <div className="flex items-center justify-between font-mono text-[10px] tabular-nums">
-                            <span
-                              className={
-                                highlightJp
-                                  ? 'text-rose-600 dark:text-rose-400 font-semibold'
-                                  : 'text-slate-400 dark:text-slate-600 opacity-45 font-normal'
-                              }
-                            >
-                              JP {formatJpy(prices.jpJpy)}
-                            </span>
-                            <span
-                              className={
-                                highlightEn
-                                  ? 'text-blue-600 dark:text-blue-400 font-semibold'
-                                  : 'text-slate-400 dark:text-slate-600 opacity-45 font-normal'
-                              }
-                            >
-                              EN {formatUsd(prices.usUsd)}
-                            </span>
-                          </div>
-                        </>
+                        (() => {
+                          const activeIdr =
+                            activePriceHighlight === 'en'
+                              ? prices.usIdr ?? prices.primaryIdr
+                              : prices.jpIdr ?? prices.primaryIdr;
+                          const primaryVal =
+                            currencyPrefs.primary === 'idr'
+                              ? activeIdr
+                              : currencyPrefs.primary === 'jpy'
+                                ? activePriceHighlight === 'jp' && prices.jpJpy !== null
+                                  ? prices.jpJpy
+                                  : activeIdr !== null && rates.jpRate > 0
+                                    ? activeIdr / rates.jpRate
+                                    : prices.jpJpy
+                                : activePriceHighlight === 'en' && prices.usUsd !== null
+                                  ? prices.usUsd
+                                  : activeIdr !== null && rates.usRate > 0
+                                    ? activeIdr / rates.usRate
+                                    : prices.usUsd;
+                          const secondaryList = orderedCurrencies.slice(1);
+                          return (
+                            <>
+                              <div className="font-mono text-sm font-bold tabular-nums text-slate-950 dark:text-white">
+                                {formatCurrencyAmount(primaryVal, currencyPrefs.primary)}
+                              </div>
+                              {secondaryList.length > 0 && (
+                                <div className="flex flex-wrap items-center justify-between gap-x-1 font-mono text-[10px] tabular-nums">
+                                  {secondaryList.map((code) => {
+                                    if (code === 'idr') {
+                                      return (
+                                        <span
+                                          key={code}
+                                          className="text-slate-500 dark:text-slate-400 font-semibold"
+                                        >
+                                          {formatIdr(activeIdr)}
+                                        </span>
+                                      );
+                                    }
+                                    if (code === 'jpy') {
+                                      return (
+                                        <span
+                                          key={code}
+                                          className={
+                                            highlightJp
+                                              ? 'text-rose-600 dark:text-rose-400 font-semibold'
+                                              : 'text-slate-400 dark:text-slate-600 opacity-45 font-normal'
+                                          }
+                                        >
+                                          JP {formatJpy(prices.jpJpy)}
+                                        </span>
+                                      );
+                                    }
+                                    return (
+                                      <span
+                                        key={code}
+                                        className={
+                                          highlightEn
+                                            ? 'text-blue-600 dark:text-blue-400 font-semibold'
+                                            : 'text-slate-400 dark:text-slate-600 opacity-45 font-normal'
+                                        }
+                                      >
+                                        EN {formatUsd(prices.usUsd)}
+                                      </span>
+                                    );
+                                  })}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()
                       )}
                     </div>
 
@@ -1109,38 +1172,46 @@ export function MarketExplorer({
                 <th className="py-3 pl-4 pr-2">Card</th>
                 <th className="py-3 px-2">Set / Editions</th>
                 <th className="py-3 px-2 text-center">My Tally</th>
-                <th
-                  className={`py-3 px-2 text-right ${
-                    highlightJp
-                      ? 'text-rose-600 dark:text-rose-400'
-                      : 'text-slate-400 dark:text-slate-600 opacity-45'
-                  }`}
-                >
-                  JP (Yuyu-tei)
-                </th>
-                <th
-                  className={`py-3 px-2 text-right ${
-                    highlightJp ? '' : 'text-slate-400 dark:text-slate-600 opacity-45'
-                  }`}
-                >
-                  JP → IDR
-                </th>
-                <th
-                  className={`py-3 px-2 text-right ${
-                    highlightEn
-                      ? 'text-blue-600 dark:text-blue-400'
-                      : 'text-slate-400 dark:text-slate-600 opacity-45'
-                  }`}
-                >
-                  EN (TCGplayer)
-                </th>
-                <th
-                  className={`py-3 px-2 text-right ${
-                    highlightEn ? '' : 'text-slate-400 dark:text-slate-600 opacity-45'
-                  }`}
-                >
-                  EN → IDR
-                </th>
+                {currencyPrefs.visible.jpy && (
+                  <th
+                    className={`py-3 px-2 text-right ${
+                      highlightJp
+                        ? 'text-rose-600 dark:text-rose-400'
+                        : 'text-slate-400 dark:text-slate-600 opacity-45'
+                    }`}
+                  >
+                    JP (Yuyu-tei)
+                  </th>
+                )}
+                {currencyPrefs.visible.idr && (
+                  <th
+                    className={`py-3 px-2 text-right ${
+                      highlightJp ? '' : 'text-slate-400 dark:text-slate-600 opacity-45'
+                    }`}
+                  >
+                    JP → IDR
+                  </th>
+                )}
+                {currencyPrefs.visible.usd && (
+                  <th
+                    className={`py-3 px-2 text-right ${
+                      highlightEn
+                        ? 'text-blue-600 dark:text-blue-400'
+                        : 'text-slate-400 dark:text-slate-600 opacity-45'
+                    }`}
+                  >
+                    EN (TCGplayer)
+                  </th>
+                )}
+                {currencyPrefs.visible.idr && (
+                  <th
+                    className={`py-3 px-2 text-right ${
+                      highlightEn ? '' : 'text-slate-400 dark:text-slate-600 opacity-45'
+                    }`}
+                  >
+                    EN → IDR
+                  </th>
+                )}
                 <th className="py-3 pl-2 pr-4 text-right">Actions</th>
               </tr>
             </thead>
@@ -1392,42 +1463,50 @@ export function MarketExplorer({
                         </div>
                       </div>
                     </td>
-                    <td
-                      className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
-                        highlightJp
-                          ? 'text-rose-700 dark:text-rose-300'
-                          : 'text-slate-400 dark:text-slate-600 opacity-45'
-                      }`}
-                    >
-                      {formatJpy(prices.jpJpy)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
-                        highlightJp
-                          ? 'font-semibold text-slate-950 dark:text-white'
-                          : 'text-slate-400 dark:text-slate-600 opacity-45'
-                      }`}
-                    >
-                      {formatIdr(prices.jpIdr)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
-                        highlightEn
-                          ? 'text-blue-700 dark:text-blue-300'
-                          : 'text-slate-400 dark:text-slate-600 opacity-45'
-                      }`}
-                    >
-                      {formatUsd(prices.usUsd)}
-                    </td>
-                    <td
-                      className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
-                        highlightEn
-                          ? 'font-semibold text-slate-950 dark:text-white'
-                          : 'text-slate-400 dark:text-slate-600 opacity-45'
-                      }`}
-                    >
-                      {formatIdr(prices.usIdr)}
-                    </td>
+                    {currencyPrefs.visible.jpy && (
+                      <td
+                        className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                          highlightJp
+                            ? 'text-rose-700 dark:text-rose-300'
+                            : 'text-slate-400 dark:text-slate-600 opacity-45'
+                        }`}
+                      >
+                        {formatJpy(prices.jpJpy)}
+                      </td>
+                    )}
+                    {currencyPrefs.visible.idr && (
+                      <td
+                        className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                          highlightJp
+                            ? 'font-semibold text-slate-950 dark:text-white'
+                            : 'text-slate-400 dark:text-slate-600 opacity-45'
+                        }`}
+                      >
+                        {formatIdr(prices.jpIdr)}
+                      </td>
+                    )}
+                    {currencyPrefs.visible.usd && (
+                      <td
+                        className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                          highlightEn
+                            ? 'text-blue-700 dark:text-blue-300'
+                            : 'text-slate-400 dark:text-slate-600 opacity-45'
+                        }`}
+                      >
+                        {formatUsd(prices.usUsd)}
+                      </td>
+                    )}
+                    {currencyPrefs.visible.idr && (
+                      <td
+                        className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
+                          highlightEn
+                            ? 'font-semibold text-slate-950 dark:text-white'
+                            : 'text-slate-400 dark:text-slate-600 opacity-45'
+                        }`}
+                      >
+                        {formatIdr(prices.usIdr)}
+                      </td>
+                    )}
                     <td className="py-2.5 pl-2 pr-4 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1.5">
                         <button

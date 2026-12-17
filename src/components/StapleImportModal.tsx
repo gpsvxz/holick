@@ -15,8 +15,13 @@ import {
   type PortfolioFolder,
   type PortfolioItem,
 } from '../types';
-import { compareCardsByNumberThenRarity, computeVariantPrices, formatIdr } from '../utils/pricing';
+import {
+  compareCardsByNumberThenRarity,
+  computeVariantPrices,
+  formatIdrInCurrency,
+} from '../utils/pricing';
 import { formatFolderPath, getAllFolderAndDescendantIds, getDescendantFolderIds } from '../utils/folderTree';
+import { useCurrency } from '../context/CurrencyContext';
 import { EditionBadge, RarityBadge } from './CardBadges';
 import { CardImage } from './CardImage';
 
@@ -69,6 +74,7 @@ export function StapleImportModal({
   onClose,
   onConfirmImport,
 }: StapleImportModalProps) {
+  const { prefs: currencyPrefs } = useCurrency();
   const [includeSourceSubfolders, setIncludeSourceSubfolders] = useState(true);
   const [checkTargetSubfolders, setCheckTargetSubfolders] = useState(true);
   const [mode, setMode] = useState<'missing_only' | 'add_all'>('missing_only');
@@ -418,7 +424,8 @@ export function StapleImportModal({
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 dark:border-slate-800 px-5 py-3.5">
           <div className="font-mono text-xs text-slate-600 dark:text-slate-300 tabular-nums">
             Adding <strong className="text-slate-950 dark:text-white">{stats.totalImportCopies}</strong>{' '}
-            cop{stats.totalImportCopies === 1 ? 'y' : 'ies'} ({formatIdr(stats.totalImportValueIdr, true)} ref)
+            cop{stats.totalImportCopies === 1 ? 'y' : 'ies'} (
+            {formatIdrInCurrency(stats.totalImportValueIdr, currencyPrefs.primary, rates, true)} ref)
           </div>
           <div className="flex items-center gap-2">
             <button

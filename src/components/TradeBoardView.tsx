@@ -49,11 +49,14 @@ import { DEFAULT_LISTING_DURATION_DAYS } from '../store/useHoloStore';
 import { fuzzySearchVariants } from '../utils/fuzzySearch';
 import {
   computeVariantPrices,
-  formatIdr,
+  formatIdrInCurrency,
+  formatIdrWithPrefs,
   formatRelativeDate,
 } from '../utils/pricing';
+import { useCurrency } from '../context/CurrencyContext';
 import { EditionBadge, RarityBadge } from './CardBadges';
 import { CardImage } from './CardImage';
+import { CurrencySelector } from './CurrencySelector';
 import { NumericInput } from './NumericInput';
 import { RoleBadge } from './RoleBadge';
 
@@ -296,6 +299,7 @@ export function TradeBoardView({
   onToggleInterest,
   onSelectCard,
 }: TradeBoardViewProps) {
+  const { prefs: currencyPrefs } = useCurrency();
   const [accountScope, setAccountScope] = useState<'ALL' | 'MINE' | 'OTHERS' | 'CLOSED'>('ALL');
   const [filterType, setFilterType] = useState<'ALL' | TradeType>('ALL');
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL');
@@ -1323,17 +1327,21 @@ export function TradeBoardView({
         })
       : null;
 
+    const displayJpRate = listing.lockedJpRate ?? rates.jpRate;
+    const displayUsRate = listing.lockedUsRate ?? rates.usRate;
+    const effectiveListingRates = { jpRate: displayJpRate, usRate: displayUsRate };
+
     const formatItemLine = (item: TradeListingItem) => {
       const v = variantMap.get(item.variantId);
       if (!v) return '';
       const unit = getListingItemUnitIdr(item, listing);
       return `- ${item.quantity}x ${v.nameEn} (${v.cardNumber} ${v.rarity}) — ${
-        isGiveaway && unit === 0 ? 'FREE (Rp 0)' : formatIdr(unit)
+        isGiveaway && unit === 0
+          ? 'FREE (Rp 0)'
+          : formatIdrInCurrency(unit, currencyPrefs.primary, effectiveListingRates)
       }`;
     };
 
-    const displayJpRate = listing.lockedJpRate ?? rates.jpRate;
-    const displayUsRate = listing.lockedUsRate ?? rates.usRate;
     const shareUrl = buildListingShareUrl(listing.id);
     const isDeliveryListing = Boolean(listing.paymentMethods?.includes('Delivery'));
     const typeLabel = isGiveaway ? 'GIVEAWAY' : listing.type;
@@ -1359,17 +1367,29 @@ export function TradeBoardView({
       ...listing.items.map(formatItemLine),
       ...(hasWants && wantTotals
         ? [
-            `Offering Total (${totalQty} cards): ${formatIdr(totalIdr)}`,
+            `Offering Total (${totalQty} cards): ${formatIdrInCurrency(
+              totalIdr,
+              currencyPrefs.primary,
+              effectiveListingRates
+            )}`,
             '',
             'WANT (Trade Into):',
             ...listing.wantItems!.map(formatItemLine),
-            `Looking For Total (${wantTotals.totalQty} cards): ${formatIdr(wantTotals.totalIdr)}`,
+            `Looking For Total (${wantTotals.totalQty} cards): ${formatIdrInCurrency(
+              wantTotals.totalIdr,
+              currencyPrefs.primary,
+              effectiveListingRates
+            )}`,
           ]
         : [
             '',
             isGiveaway
               ? `Total (${totalQty} cards): FREE Giveaway (Rp 0)`
-              : `Total (${totalQty} cards): ${formatIdr(totalIdr)}`,
+              : `Total (${totalQty} cards): ${formatIdrInCurrency(
+                  totalIdr,
+                  currencyPrefs.primary,
+                  effectiveListingRates
+                )}`,
           ]),
       listing.notes ? `Notes: ${listing.notes}` : '',
       `Link: ${shareUrl}`,
@@ -1512,6 +1532,7 @@ export function TradeBoardView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2 self-start">
+          <CurrencySelector variant="inline" align="right" />
           {!isCloudActive && (
             <>
               <button
@@ -2338,9 +2359,21 @@ export function TradeBoardView({
                               </div>
                             </div>
                           </div>
-                          <span className="font-mono tabular-nums text-sky-600 dark:text-sky-400 shrink-0 ml-2">
-                            {formatIdr(p.primaryIdr)}
-                          </span>
+                          {(() => {
+                            const fmt = formatIdrWithPrefs(p.primaryIdr, currencyPrefs, rates);
+                            return (
+                              <div className="text-right font-mono tabular-nums shrink-0 ml-2">
+                                <div className="text-sky-600 dark:text-sky-400 font-semibold">
+                                  {fmt.primaryText}
+                                </div>
+                                {fmt.secondaryTexts.length > 0 && (
+                                  <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                    {fmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                         </button>
                       );
                     })}
@@ -2384,7 +2417,7 @@ export function TradeBoardView({
                           <RarityBadge rarity={v.rarity} size="xs" />
                         </div>
                         <div className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
-                          Market: {formatIdr(marketUnit)} / ea
+                          Market: {formatIdrInCurrency(marketUnit, currencyPrefs.primary, rates)} / ea
                         </div>
                       </div>
                       <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 shrink-0">
@@ -2433,7 +2466,7 @@ export function TradeBoardView({
                             type="button"
                             disabled={unit === marketUnit}
                             onClick={() => handleRevertItemPriceToDefault(item.variantId)}
-                            title={`Revert to default market price (${formatIdr(marketUnit)})`}
+                            title={`Revert to default market price (${formatIdrInCurrency(marketUnit, currencyPrefs.primary, rates)})`}
                             aria-label={`Revert ${v.nameEn} price to default`}
                             className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-sky-500 hover:text-sky-600 dark:hover:text-sky-300 disabled:opacity-35 disabled:hover:border-slate-200 dark:disabled:hover:border-slate-700 cursor-pointer disabled:cursor-default"
                           >
@@ -2441,9 +2474,21 @@ export function TradeBoardView({
                             <span className="hidden sm:inline">Default</span>
                           </button>
                         </div>
-                        <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 w-24 text-right font-semibold">
-                          {formatIdr(unit * item.quantity)}
-                        </span>
+                        {(() => {
+                          const fmt = formatIdrWithPrefs(unit * item.quantity, currencyPrefs, rates);
+                          return (
+                            <div className="font-mono tabular-nums text-right w-28 shrink-0">
+                              <div className="text-slate-900 dark:text-slate-100 font-semibold">
+                                {fmt.primaryText}
+                              </div>
+                              {fmt.secondaryTexts.length > 0 && (
+                                <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  {fmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })()}
                         <button
                           type="button"
                           onClick={() =>
@@ -2597,9 +2642,21 @@ export function TradeBoardView({
                                 </div>
                               </div>
                             </div>
-                            <span className="font-mono tabular-nums text-amber-600 dark:text-amber-400 shrink-0 ml-2">
-                              {formatIdr(p.primaryIdr)}
-                            </span>
+                            {(() => {
+                              const fmt = formatIdrWithPrefs(p.primaryIdr, currencyPrefs, rates);
+                              return (
+                                <div className="text-right font-mono tabular-nums shrink-0 ml-2">
+                                  <div className="text-amber-600 dark:text-amber-400 font-semibold">
+                                    {fmt.primaryText}
+                                  </div>
+                                  {fmt.secondaryTexts.length > 0 && (
+                                    <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                      {fmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
                           </button>
                         );
                       })}
@@ -2680,7 +2737,7 @@ export function TradeBoardView({
                               type="button"
                               disabled={unit === marketUnit}
                               onClick={() => handleRevertWantItemPriceToDefault(item.variantId)}
-                              title={`Revert to default market price (${formatIdr(marketUnit)})`}
+                              title={`Revert to default market price (${formatIdrInCurrency(marketUnit, currencyPrefs.primary, rates)})`}
                               aria-label={`Revert ${v.nameEn} target price to default`}
                               className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 px-1.5 py-1 text-[10px] font-semibold text-slate-600 dark:text-slate-300 hover:border-amber-500 hover:text-amber-600 dark:hover:text-amber-300 disabled:opacity-35 cursor-pointer disabled:cursor-default"
                             >
@@ -2688,9 +2745,21 @@ export function TradeBoardView({
                               <span className="hidden sm:inline">Default</span>
                             </button>
                           </div>
-                          <span className="font-mono tabular-nums text-amber-700 dark:text-amber-300 w-24 text-right font-semibold">
-                            {formatIdr(unit * item.quantity)}
-                          </span>
+                          {(() => {
+                            const fmt = formatIdrWithPrefs(unit * item.quantity, currencyPrefs, rates);
+                            return (
+                              <div className="font-mono tabular-nums text-right w-28 shrink-0">
+                                <div className="text-amber-700 dark:text-amber-300 font-semibold">
+                                  {fmt.primaryText}
+                                </div>
+                                {fmt.secondaryTexts.length > 0 && (
+                                  <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                    {fmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
                           <button
                             type="button"
                             onClick={() =>
@@ -2758,28 +2827,35 @@ export function TradeBoardView({
                   ):
                 </span>
                 {draftItems.length > 0 ? (
-                  <div className="inline-flex items-center gap-1">
-                    <span className="text-[11px] text-slate-400">Rp</span>
-                    <NumericInput
-                      min={0}
-                      max={100000000000}
-                      step={1000}
-                      fallbackValue={0}
-                      value={draftTotals.totalIdr}
-                      aria-label="Custom lot total price in IDR"
-                      onChange={(val) => {
-                        if (val !== null) handleCustomLotTotalChange(val);
-                      }}
-                      className={`w-36 rounded-lg border px-2.5 py-1 text-right font-mono text-sm font-bold tabular-nums ${
-                        draftTotals.totalIdr === 0
-                          ? 'border-fuchsia-500 bg-fuchsia-50 dark:bg-fuchsia-950/40 text-fuchsia-800 dark:text-fuchsia-200'
-                          : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-950 dark:text-white'
-                      }`}
-                    />
+                  <div className="inline-flex flex-wrap items-center gap-2">
+                    <div className="inline-flex items-center gap-1">
+                      <span className="text-[11px] text-slate-400">Rp</span>
+                      <NumericInput
+                        min={0}
+                        max={100000000000}
+                        step={1000}
+                        fallbackValue={0}
+                        value={draftTotals.totalIdr}
+                        aria-label="Custom lot total price in IDR"
+                        onChange={(val) => {
+                          if (val !== null) handleCustomLotTotalChange(val);
+                        }}
+                        className={`w-36 rounded-lg border px-2.5 py-1 text-right font-mono text-sm font-bold tabular-nums ${
+                          draftTotals.totalIdr === 0
+                            ? 'border-fuchsia-500 bg-fuchsia-50 dark:bg-fuchsia-950/40 text-fuchsia-800 dark:text-fuchsia-200'
+                            : 'border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-slate-950 dark:text-white'
+                        }`}
+                      />
+                    </div>
+                    {currencyPrefs.primary !== 'idr' && (
+                      <span className="text-sm font-bold text-slate-950 dark:text-white">
+                        ≈ {formatIdrInCurrency(draftTotals.totalIdr, currencyPrefs.primary, rates)}
+                      </span>
+                    )}
                   </div>
                 ) : (
                   <span className="text-sm font-bold text-slate-950 dark:text-white">
-                    {formatIdr(draftTotals.totalIdr)}
+                    {formatIdrInCurrency(draftTotals.totalIdr, currencyPrefs.primary, rates)}
                   </span>
                 )}
               </div>
@@ -2792,19 +2868,25 @@ export function TradeBoardView({
                 </span>
                 {draftMarketTotal > 0 && (
                   <span className="font-mono text-[10px]">
-                    (Market baseline: {formatIdr(draftMarketTotal)})
+                    (Market baseline: {formatIdrInCurrency(draftMarketTotal, currencyPrefs.primary, rates)})
                   </span>
                 )}
               </div>
               {tradeType === 'WTT' && !isGiveawayDraft && draftWantItems.length > 0 && (
                 <div className="text-[11px] text-amber-700 dark:text-amber-300">
                   Trade Into ({draftWantTotals.totalQty} cards):{' '}
-                  <span className="font-bold">{formatIdr(draftWantTotals.totalIdr)}</span>
+                  <span className="font-bold">
+                    {formatIdrInCurrency(draftWantTotals.totalIdr, currencyPrefs.primary, rates)}
+                  </span>
                   {' · '}
                   <span>
                     Diff:{' '}
                     {draftTotals.totalIdr - draftWantTotals.totalIdr >= 0 ? '+' : '-'}
-                    {formatIdr(Math.abs(draftTotals.totalIdr - draftWantTotals.totalIdr))}
+                    {formatIdrInCurrency(
+                      Math.abs(draftTotals.totalIdr - draftWantTotals.totalIdr),
+                      currencyPrefs.primary,
+                      rates
+                    )}
                   </span>
                 </div>
               )}
@@ -3043,9 +3125,14 @@ export function TradeBoardView({
                   </span>
                   <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
                     Est. Surplus Value:{' '}
-                    {formatIdr(
-                      surplusEntries.reduce((s, r) => s + r.marketUnitIdr * r.surplusQty, 0)
-                    )}
+                    {(() => {
+                      const totalSurplusIdr = surplusEntries.reduce(
+                        (s, r) => s + r.marketUnitIdr * r.surplusQty,
+                        0
+                      );
+                      const fmt = formatIdrWithPrefs(totalSurplusIdr, currencyPrefs, rates);
+                      return [fmt.primaryText, ...fmt.secondaryTexts.map((s) => s.text)].join(' · ');
+                    })()}
                   </span>
                 </div>
                 <div className="flex gap-2 overflow-x-auto pb-1">
@@ -3068,7 +3155,8 @@ export function TradeBoardView({
                           {s.variant.nameEn}
                         </div>
                         <div className="font-mono text-[10px] text-slate-500 tabular-nums">
-                          {s.variant.rarity} · +{s.surplusQty} extra · {formatIdr(s.marketUnitIdr)}
+                          {s.variant.rarity} · +{s.surplusQty} extra ·{' '}
+                          {formatIdrInCurrency(s.marketUnitIdr, currencyPrefs.primary, rates)}
                         </div>
                       </div>
                     </button>
@@ -3416,32 +3504,52 @@ export function TradeBoardView({
                                   listing.priceRatePercent
                                 }%`}
                           </div>
-                          <div
-                            className={`text-sm font-bold flex items-center justify-end gap-1 ${
-                              listing.type === 'GIVEAWAY'
-                                ? 'text-fuchsia-600 dark:text-fuchsia-400'
-                                : 'text-slate-950 dark:text-white'
-                            }`}
-                          >
-                            {listing.type === 'GIVEAWAY' ? (
+                          {(() => {
+                            const effectiveListingRates = {
+                              jpRate: listing.lockedJpRate || rates.jpRate,
+                              usRate: listing.lockedUsRate || rates.usRate,
+                            };
+                            const totalFmt = formatIdrWithPrefs(
+                              totalIdr,
+                              currencyPrefs,
+                              effectiveListingRates
+                            );
+                            return (
                               <>
-                                <Gift className="h-3.5 w-3.5" />
-                                <span>FREE (Rp 0)</span>
-                              </>
-                            ) : (
-                              <>
-                                {listing.items.some((it) => typeof it.customUnitIdr === 'number') && (
-                                  <span
-                                    title="Price locked at publish time — unaffected by rate changes"
-                                    className="text-sky-500"
-                                  >
-                                    <Lock className="h-3 w-3" />
-                                  </span>
+                                <div
+                                  className={`text-sm font-bold flex items-center justify-end gap-1 ${
+                                    listing.type === 'GIVEAWAY'
+                                      ? 'text-fuchsia-600 dark:text-fuchsia-400'
+                                      : 'text-slate-950 dark:text-white'
+                                  }`}
+                                >
+                                  {listing.type === 'GIVEAWAY' ? (
+                                    <>
+                                      <Gift className="h-3.5 w-3.5" />
+                                      <span>FREE (Rp 0)</span>
+                                    </>
+                                  ) : (
+                                    <>
+                                      {listing.items.some((it) => typeof it.customUnitIdr === 'number') && (
+                                        <span
+                                          title="Price locked at publish time — unaffected by rate changes"
+                                          className="text-sky-500"
+                                        >
+                                          <Lock className="h-3 w-3" />
+                                        </span>
+                                      )}
+                                      <span>{totalFmt.primaryText}</span>
+                                    </>
+                                  )}
+                                </div>
+                                {listing.type !== 'GIVEAWAY' && totalFmt.secondaryTexts.length > 0 && (
+                                  <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                    {totalFmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                                  </div>
                                 )}
-                                <span>{formatIdr(totalIdr)}</span>
                               </>
-                            )}
-                          </div>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -3457,7 +3565,11 @@ export function TradeBoardView({
                         </span>
                         {wantTotals && (
                           <span className="font-mono font-semibold tabular-nums text-amber-700 dark:text-amber-300">
-                            {wantTotals.totalQty} cards · {formatIdr(wantTotals.totalIdr)}
+                            {wantTotals.totalQty} cards ·{' '}
+                            {formatIdrInCurrency(wantTotals.totalIdr, currencyPrefs.primary, {
+                              jpRate: listing.lockedJpRate || rates.jpRate,
+                              usRate: listing.lockedUsRate || rates.usRate,
+                            })}
                           </span>
                         )}
                       </div>
@@ -3709,7 +3821,7 @@ export function TradeBoardView({
                   <p className="text-xs leading-relaxed text-slate-600 dark:text-slate-300">
                     {isGiveawayConfirm
                       ? `Your listing total is Rp 0. Because the price is 0, this post will be published as a public GIVEAWAY (FREE) on the community board.`
-                      : `${zeroCards} card${zeroCards === 1 ? '' : 's'} in this ${pendingZeroPricePayload.type} listing ${zeroCards === 1 ? 'is' : 'are'} currently priced at Rp 0 (total lot: ${formatIdr(lotTotal)}).`}
+                      : `${zeroCards} card${zeroCards === 1 ? '' : 's'} in this ${pendingZeroPricePayload.type} listing ${zeroCards === 1 ? 'is' : 'are'} currently priced at Rp 0 (total lot: ${formatIdrInCurrency(lotTotal, currencyPrefs.primary, rates)}).`}
                   </p>
                 </div>
               </div>

@@ -33,10 +33,13 @@ import {
 import {
   computeVariantPrices,
   formatIdr,
+  formatIdrInCurrency,
+  formatIdrWithPrefs,
   formatJpy,
   formatUsd,
 } from '../utils/pricing';
 import { formatFolderPath } from '../utils/folderTree';
+import { useCurrency } from '../context/CurrencyContext';
 import { EditionBadge, RarityBadge, isVariantAvailableInEdition } from './CardBadges';
 import { CardImage } from './CardImage';
 
@@ -82,6 +85,7 @@ export function DeckImportModal({
   onImportToPortfolio,
   onImportAsWishlist,
 }: DeckImportModalProps) {
+  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
   const [rawText, setRawText] = useState('');
   const [edition, setEdition] = useState<CardEdition>(
     preferredLang === 'en' ? 'EN' : 'JP'
@@ -858,31 +862,54 @@ export function DeckImportModal({
           </div>
 
           {/* Live Valuation Breakdown */}
-          <div className="grid grid-cols-3 gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4 font-mono">
-            <div>
-              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-                Estimated Total (IDR)
-              </div>
-              <div className="mt-1 text-base font-bold tabular-nums text-slate-950 dark:text-white">
-                {formatIdr(summary.totalIdr)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-                Yuyu-tei Total (JPY)
-              </div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                {formatJpy(summary.totalJpy)}
-              </div>
-            </div>
-            <div>
-              <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
-                TCGplayer Total (USD)
-              </div>
-              <div className="mt-1 text-base font-semibold tabular-nums text-slate-800 dark:text-slate-200">
-                {formatUsd(summary.totalUsd)}
-              </div>
-            </div>
+          <div
+            className={`grid gap-3 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/60 p-4 font-mono ${
+              orderedCurrencies.length === 1
+                ? 'grid-cols-1'
+                : orderedCurrencies.length === 2
+                ? 'grid-cols-2'
+                : 'grid-cols-3'
+            }`}
+          >
+            {orderedCurrencies.map((code) => {
+              const isPrimary = code === currencyPrefs.primary;
+              const title =
+                code === 'idr'
+                  ? 'Estimated Total (IDR)'
+                  : code === 'jpy'
+                  ? isPrimary
+                    ? 'Estimated Total (JPY)'
+                    : 'Yuyu-tei Total (JPY)'
+                  : isPrimary
+                  ? 'Estimated Total (USD)'
+                  : 'TCGplayer Total (USD)';
+              const valText =
+                code === 'idr'
+                  ? formatIdr(summary.totalIdr)
+                  : code === 'jpy'
+                  ? isPrimary
+                    ? formatIdrInCurrency(summary.totalIdr, 'jpy', rates)
+                    : formatJpy(summary.totalJpy)
+                  : isPrimary
+                  ? formatIdrInCurrency(summary.totalIdr, 'usd', rates)
+                  : formatUsd(summary.totalUsd);
+              return (
+                <div key={code}>
+                  <div className="text-[11px] font-sans text-slate-500 dark:text-slate-400">
+                    {title}
+                  </div>
+                  <div
+                    className={`mt-1 text-base tabular-nums ${
+                      isPrimary
+                        ? 'font-bold text-slate-950 dark:text-white'
+                        : 'font-semibold text-slate-800 dark:text-slate-200'
+                    }`}
+                  >
+                    {valText}
+                  </div>
+                </div>
+              );
+            })}
           </div>
 
           {detectedSubfolders.length > 0 && (
@@ -952,7 +979,29 @@ export function DeckImportModal({
                       )}
                     </div>
                     <div className="font-mono tabular-nums text-right shrink-0">
-                      {p ? formatIdr((p.primaryIdr ?? 0) * row.qty) : '—'}
+                      {p ? (
+                        (() => {
+                          const fmt = formatIdrWithPrefs(
+                            (p.primaryIdr ?? 0) * row.qty,
+                            currencyPrefs,
+                            rates
+                          );
+                          return (
+                            <>
+                              <div className="font-semibold text-slate-900 dark:text-slate-100">
+                                {fmt.primaryText}
+                              </div>
+                              {fmt.secondaryTexts.length > 0 && (
+                                <div className="text-[10px] text-slate-400 dark:text-slate-500">
+                                  {fmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                                </div>
+                              )}
+                            </>
+                          );
+                        })()
+                      ) : (
+                        '—'
+                      )}
                     </div>
                   </div>
                 );

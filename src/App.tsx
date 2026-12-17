@@ -980,10 +980,13 @@ export default function App() {
                   wishlist={store.wishlist}
                   folders={store.folders}
                   variants={store.variants}
+                  products={store.products}
                   variantMap={store.variantMap}
+                  ownedVariantIds={store.ownedVariantIds}
                   rates={store.rates}
                   preferredLang={store.preferredLang}
                   onSelectCard={setSelectedVariant}
+                  onRunUndoableBatch={runUndoableBatch}
                   onUpsertWishlistCards={(entries) => {
                     const totalQty = entries.reduce((s, e) => s + e.quantity, 0);
                     runUndoable(`Added ${totalQty} card copies to Wishlist`, () =>

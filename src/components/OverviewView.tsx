@@ -38,14 +38,21 @@ import {
   upsertTodaySnapshot,
   type PortfolioSnapshotPoint,
 } from '../utils/portfolioSnapshots';
+import { useCurrency } from '../context/CurrencyContext';
 import {
   computeVariantPrices,
+  formatCurrencyAmount,
   formatIdr,
+  formatIdrInCurrency,
+  formatIdrWithPrefs,
   formatJpy,
   formatUsd,
+  getVariantUnitCurrencyAmount,
+  type CurrencyDisplayPrefs,
 } from '../utils/pricing';
 import { EditionBadge, RarityBadge } from './CardBadges';
 import { CardImage } from './CardImage';
+import { CurrencySelector } from './CurrencySelector';
 
 interface OverviewViewProps {
   variants: CardVariant[];
@@ -74,9 +81,13 @@ interface SnapshotChartRow extends PortfolioSnapshotPoint {
 function SnapshotTooltip({
   active,
   payload,
+  currencyPrefs,
+  rates,
 }: {
   active?: boolean;
   payload?: Array<{ payload?: SnapshotChartRow }>;
+  currencyPrefs: CurrencyDisplayPrefs;
+  rates: ExchangeRates;
 }) {
   if (!active || !payload || payload.length === 0) return null;
   const row = payload[0]?.payload;
@@ -91,13 +102,13 @@ function SnapshotTooltip({
         <div className="flex items-center justify-between gap-4">
           <span className="text-sky-600 dark:text-sky-400">Market Value</span>
           <span className="font-semibold text-slate-950 dark:text-white">
-            {formatIdr(row.marketValueIdr)}
+            {formatIdrInCurrency(row.marketValueIdr, currencyPrefs.primary, rates)}
           </span>
         </div>
         <div className="flex items-center justify-between gap-4">
           <span className="text-slate-500 dark:text-slate-400">Cost Basis</span>
           <span className="font-medium text-slate-700 dark:text-slate-300">
-            {formatIdr(row.costBasisIdr)}
+            {formatIdrInCurrency(row.costBasisIdr, currencyPrefs.primary, rates)}
           </span>
         </div>
         <div className="flex items-center justify-between gap-4 border-t border-slate-100 dark:border-slate-800 pt-1">
@@ -112,7 +123,7 @@ function SnapshotTooltip({
             }`}
           >
             {row.pnlIdr > 0 ? '+' : ''}
-            {formatIdr(row.pnlIdr)}
+            {formatIdrInCurrency(row.pnlIdr, currencyPrefs.primary, rates)}
           </span>
         </div>
         <div className="text-[11px] text-slate-400 dark:text-slate-500 pt-0.5">
@@ -138,6 +149,7 @@ export function OverviewView({
   onOpenDeckImport,
   onQuickSearch,
 }: OverviewViewProps) {
+  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
   // Real-time active portfolio valuation metrics (excludes Sold, Support Staples, and excluded folders)
   const portfolioSummary = useMemo(() => {
     let totalValueIdr = 0;
@@ -292,6 +304,7 @@ export function OverviewView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
+          <CurrencySelector variant="inline" align="right" />
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -333,71 +346,97 @@ export function OverviewView({
         aria-label="Key Valuation Metrics"
         className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
       >
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
-          <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
-            <span>My Portfolio Value</span>
-            <button
-              type="button"
-              onClick={() => onNavigateTab('portfolio')}
-              className="text-sky-600 dark:text-sky-400 hover:underline font-medium cursor-pointer"
-            >
-              Open
-            </button>
-          </div>
-          <div className="mt-3 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
-            {formatIdr(portfolioSummary.totalValueIdr)}
-          </div>
-          <div className="mt-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
-            <span>{portfolioSummary.totalCopies} copies</span>
-            <span aria-hidden="true">·</span>
-            <span>{portfolioSummary.uniqueCount} unique</span>
-          </div>
-        </div>
+        {(() => {
+          const valFmt = formatIdrWithPrefs(portfolioSummary.totalValueIdr, currencyPrefs, rates);
+          const pnlFmt = formatIdrWithPrefs(portfolioSummary.pnlIdr, currencyPrefs, rates, {
+            signed: true,
+          });
+          const topCardFmt = topCard
+            ? formatIdrWithPrefs(topCard.idr, currencyPrefs, rates)
+            : null;
+          return (
+            <>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
+                <div className="flex items-center justify-between text-xs text-slate-500 dark:text-slate-400">
+                  <span>My Portfolio Value</span>
+                  <button
+                    type="button"
+                    onClick={() => onNavigateTab('portfolio')}
+                    className="text-sky-600 dark:text-sky-400 hover:underline font-medium cursor-pointer"
+                  >
+                    Open
+                  </button>
+                </div>
+                <div className="mt-3 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
+                  {valFmt.primaryText}
+                </div>
+                <div className="mt-1.5 space-y-0.5">
+                  {valFmt.secondaryTexts.length > 0 && (
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {valFmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                    </div>
+                  )}
+                  <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                    <span>{portfolioSummary.totalCopies} copies</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{portfolioSummary.uniqueCount} unique</span>
+                  </div>
+                </div>
+              </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Unrealized P&L (IDR)
-          </div>
-          <div
-            className={`mt-3 font-mono text-2xl font-bold tabular-nums ${
-              portfolioSummary.pnlIdr > 0
-                ? 'text-emerald-600 dark:text-emerald-400'
-                : portfolioSummary.pnlIdr < 0
-                ? 'text-rose-600 dark:text-rose-400'
-                : 'text-slate-950 dark:text-white'
-            }`}
-          >
-            {portfolioSummary.pnlIdr > 0 ? '+' : ''}
-            {formatIdr(portfolioSummary.pnlIdr)}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            {portfolioSummary.totalCostIdr > 0
-              ? `${portfolioSummary.pnlPct >= 0 ? '+' : ''}${portfolioSummary.pnlPct.toFixed(1)}% vs ${formatIdr(portfolioSummary.totalCostIdr, true)} cost`
-              : 'Add cards with buy cost to track P&L'}
-          </div>
-        </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Unrealized P&amp;L ({currencyPrefs.primary.toUpperCase()})
+                </div>
+                <div
+                  className={`mt-3 font-mono text-2xl font-bold tabular-nums ${
+                    portfolioSummary.pnlIdr > 0
+                      ? 'text-emerald-600 dark:text-emerald-400'
+                      : portfolioSummary.pnlIdr < 0
+                      ? 'text-rose-600 dark:text-rose-400'
+                      : 'text-slate-950 dark:text-white'
+                  }`}
+                >
+                  {pnlFmt.primaryText}
+                </div>
+                <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                  {portfolioSummary.totalCostIdr > 0
+                    ? `${portfolioSummary.pnlPct >= 0 ? '+' : ''}${portfolioSummary.pnlPct.toFixed(1)}% vs ${formatIdrInCurrency(portfolioSummary.totalCostIdr, currencyPrefs.primary, rates, true)} cost`
+                    : 'Add cards with buy cost to track P&L'}
+                </div>
+              </div>
 
-        <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
-          <div className="text-xs text-slate-500 dark:text-slate-400">
-            Highest Market Card
-          </div>
-          <div className="mt-3 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
-            {topCard ? formatIdr(topCard.idr) : '—'}
-          </div>
-          <div className="mt-2 text-xs text-slate-500 dark:text-slate-400 truncate">
-            {topCard ? (
-              <button
-                type="button"
-                onClick={() => onSelectCard(topCard.variant)}
-                className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer truncate max-w-full text-left"
-              >
-                {topCard.variant.nameEn} · {topCard.variant.cardNumber} ({topCard.variant.rarity})
-              </button>
-            ) : (
-              'Loading live market...'
-            )}
-          </div>
-        </div>
+              <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
+                <div className="text-xs text-slate-500 dark:text-slate-400">
+                  Highest Market Card
+                </div>
+                <div className="mt-3 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
+                  {topCardFmt ? topCardFmt.primaryText : '—'}
+                </div>
+                <div className="mt-1.5 space-y-0.5">
+                  {topCardFmt && topCardFmt.secondaryTexts.length > 0 && (
+                    <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                      {topCardFmt.secondaryTexts.map((s) => s.text).join(' · ')}
+                    </div>
+                  )}
+                  <div className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                    {topCard ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectCard(topCard.variant)}
+                        className="hover:text-sky-600 dark:hover:text-sky-400 transition-colors cursor-pointer truncate max-w-full text-left"
+                      >
+                        {topCard.variant.nameEn} · {topCard.variant.cardNumber} ({topCard.variant.rarity})
+                      </button>
+                    ) : (
+                      'Loading live market...'
+                    )}
+                  </div>
+                </div>
+              </div>
+            </>
+          );
+        })()}
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
           <div className="text-xs text-slate-500 dark:text-slate-400">
@@ -526,9 +565,11 @@ export function OverviewView({
                   tickLine={false}
                   axisLine={false}
                   width={76}
-                  tickFormatter={(val: number) => formatIdr(val, true)}
+                  tickFormatter={(val: number) =>
+                    formatIdrInCurrency(val, currencyPrefs.primary, rates, true)
+                  }
                 />
-                <Tooltip content={<SnapshotTooltip />} />
+                <Tooltip content={<SnapshotTooltip currencyPrefs={currencyPrefs} rates={rates} />} />
                 <Area
                   type="monotone"
                   dataKey="costBasisIdr"
@@ -588,8 +629,14 @@ export function OverviewView({
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                   <th className="py-2.5 pl-5 pr-2 w-8">#</th>
                   <th className="py-2.5 px-2">Card</th>
-                  <th className="py-2.5 px-2 text-right">JP (¥)</th>
-                  <th className="py-2.5 px-2 text-right">IDR Value</th>
+                  {(currencyPrefs.visible.jpy || !currencyPrefs.visible.idr) && (
+                    <th className="py-2.5 px-2 text-right">
+                      {currencyPrefs.visible.jpy ? 'JP (¥)' : 'USD ($)'}
+                    </th>
+                  )}
+                  {currencyPrefs.visible.idr && (
+                    <th className="py-2.5 px-2 text-right">IDR Value</th>
+                  )}
                   <th className="py-2.5 pl-2 pr-5 text-right w-12">Add</th>
                 </tr>
               </thead>
@@ -623,12 +670,27 @@ export function OverviewView({
                         </div>
                       </div>
                     </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                      {formatJpy(prices.jpJpy)}
-                    </td>
-                    <td className="py-2.5 px-2 text-right font-mono text-xs font-semibold tabular-nums text-slate-950 dark:text-white whitespace-nowrap">
-                      {formatIdr(prices.jpIdr)}
-                    </td>
+                    {(currencyPrefs.visible.jpy || !currencyPrefs.visible.idr) && (
+                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                        {currencyPrefs.visible.jpy
+                          ? formatJpy(prices.jpJpy)
+                          : formatCurrencyAmount(
+                              getVariantUnitCurrencyAmount(
+                                prices.jpIdr ?? 0,
+                                prices,
+                                'JP',
+                                currencyPrefs.primary,
+                                rates
+                              ),
+                              currencyPrefs.primary
+                            )}
+                      </td>
+                    )}
+                    {currencyPrefs.visible.idr && (
+                      <td className="py-2.5 px-2 text-right font-mono text-xs font-semibold tabular-nums text-slate-950 dark:text-white whitespace-nowrap">
+                        {formatIdr(prices.jpIdr)}
+                      </td>
+                    )}
                     <td className="py-2.5 pl-2 pr-5 text-right">
                       <button
                         type="button"
@@ -684,8 +746,14 @@ export function OverviewView({
                   <tr className="border-b border-slate-200 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     <th className="py-2.5 pl-5 pr-2 w-8">#</th>
                     <th className="py-2.5 px-2">Card</th>
-                    <th className="py-2.5 px-2 text-right">EN ($)</th>
-                    <th className="py-2.5 px-2 text-right">IDR Value</th>
+                    {(currencyPrefs.visible.usd || !currencyPrefs.visible.idr) && (
+                      <th className="py-2.5 px-2 text-right">
+                        {currencyPrefs.visible.usd ? 'EN ($)' : 'JP (¥)'}
+                      </th>
+                    )}
+                    {currencyPrefs.visible.idr && (
+                      <th className="py-2.5 px-2 text-right">IDR Value</th>
+                    )}
                     <th className="py-2.5 pl-2 pr-5 text-right w-12">Add</th>
                   </tr>
                 </thead>
@@ -719,12 +787,27 @@ export function OverviewView({
                           </div>
                         </div>
                       </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
-                        {formatUsd(prices.usUsd)}
-                      </td>
-                      <td className="py-2.5 px-2 text-right font-mono text-xs font-semibold tabular-nums text-slate-950 dark:text-white whitespace-nowrap">
-                        {formatIdr(prices.usIdr)}
-                      </td>
+                      {(currencyPrefs.visible.usd || !currencyPrefs.visible.idr) && (
+                        <td className="py-2.5 px-2 text-right font-mono text-xs tabular-nums text-slate-600 dark:text-slate-300 whitespace-nowrap">
+                          {currencyPrefs.visible.usd
+                            ? formatUsd(prices.usUsd)
+                            : formatCurrencyAmount(
+                                getVariantUnitCurrencyAmount(
+                                  prices.usIdr ?? 0,
+                                  prices,
+                                  'EN',
+                                  currencyPrefs.primary,
+                                  rates
+                                ),
+                                currencyPrefs.primary
+                              )}
+                        </td>
+                      )}
+                      {currencyPrefs.visible.idr && (
+                        <td className="py-2.5 px-2 text-right font-mono text-xs font-semibold tabular-nums text-slate-950 dark:text-white whitespace-nowrap">
+                          {formatIdr(prices.usIdr)}
+                        </td>
+                      )}
                       <td className="py-2.5 pl-2 pr-5 text-right">
                         <button
                           type="button"

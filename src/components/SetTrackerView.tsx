@@ -1,12 +1,13 @@
 import { useCallback, useMemo, useState } from 'react';
 import { CheckCircle2, Heart, Layers, Minus, Plus, Search, Sparkles, X } from 'lucide-react';
 import type { CardEdition, CardVariant, ExchangeRates, ProductInfo } from '../types';
+import { useCurrency } from '../context/CurrencyContext';
 import {
   compareCardsByNumberThenRarity,
   computeVariantPrices,
-  formatIdr,
-  formatJpy,
-  formatUsd,
+  formatCurrencyAmount,
+  formatIdrInCurrency,
+  getVariantUnitCurrencyAmount,
 } from '../utils/pricing';
 import {
   CardAvailabilityBadges,
@@ -63,6 +64,7 @@ export function SetTrackerView({
   onToggleWishlist,
   onWishlistAllMissing,
 }: SetTrackerViewProps) {
+  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
   const [editionScope, setEditionScope] = useState<'all' | 'JP' | 'EN'>('all');
   const [noAltArtOnly, setNoAltArtOnly] = useState(false);
   const [checklistFilter, setChecklistFilter] = useState<'all' | 'missing' | 'owned'>('all');
@@ -279,7 +281,7 @@ export function SetTrackerView({
                 Est. Cost to Complete
               </span>
               <div className="font-mono text-sm font-bold tabular-nums text-slate-800 dark:text-slate-200">
-                {formatIdr(overallStats.missingIdr, true)}
+                {formatIdrInCurrency(overallStats.missingIdr, currencyPrefs.primary, rates, true)}
               </div>
             </div>
           </div>
@@ -403,7 +405,7 @@ export function SetTrackerView({
                     </span>
                     <span>
                       {set.missingCostIdr > 0
-                        ? `-${formatIdr(set.missingCostIdr, true)}`
+                        ? `-${formatIdrInCurrency(set.missingCostIdr, currencyPrefs.primary, rates, true)}`
                         : 'Complete'}
                     </span>
                   </div>
@@ -434,7 +436,7 @@ export function SetTrackerView({
               <p className="mt-0.5 font-mono text-xs text-slate-500 dark:text-slate-400 tabular-nums">
                 {activeSet.ownedCount} / {activeSet.totalCount} collected ({activeSet.pct.toFixed(1)}%)
                 {activeSet.missingCostIdr > 0 &&
-                  ` · Missing est: ${formatIdr(activeSet.missingCostIdr)}`}
+                  ` · Missing est: ${formatIdrInCurrency(activeSet.missingCostIdr, currencyPrefs.primary, rates)}`}
               </p>
             </div>
 
@@ -541,12 +543,37 @@ export function SetTrackerView({
                         onClick={(e) => e.stopPropagation()}
                       >
                         <div className="font-mono text-[11px] font-bold tabular-nums text-slate-900 dark:text-white min-w-0">
-                          {formatIdr(prices.primaryIdr, true)}
-                          <span className="block text-[9px] font-normal text-slate-500 dark:text-slate-400">
-                            {prices.primarySource === 'US'
-                              ? formatUsd(prices.usUsd)
-                              : formatJpy(prices.jpJpy)}
-                          </span>
+                          {formatCurrencyAmount(
+                            getVariantUnitCurrencyAmount(
+                              prices.primaryIdr ?? 0,
+                              prices,
+                              undefined,
+                              currencyPrefs.primary,
+                              rates
+                            ),
+                            currencyPrefs.primary,
+                            true
+                          )}
+                          {orderedCurrencies.length > 1 && (
+                            <span className="block text-[9px] font-normal text-slate-500 dark:text-slate-400 truncate">
+                              {orderedCurrencies
+                                .slice(1)
+                                .map((c) =>
+                                  formatCurrencyAmount(
+                                    getVariantUnitCurrencyAmount(
+                                      prices.primaryIdr ?? 0,
+                                      prices,
+                                      undefined,
+                                      c,
+                                      rates
+                                    ),
+                                    c,
+                                    true
+                                  )
+                                )
+                                .join(' · ')}
+                            </span>
+                          )}
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">

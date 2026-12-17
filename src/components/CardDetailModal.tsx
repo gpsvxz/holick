@@ -13,6 +13,7 @@ import {
   TrendingUp,
   X,
 } from 'lucide-react';
+import { useCurrency } from '../context/CurrencyContext';
 import { useImageCache } from '../context/ImageCacheContext';
 import {
   CartesianGrid,
@@ -44,11 +45,14 @@ import {
 } from '../utils/marketFallback';
 import {
   computeVariantPrices,
+  formatCurrencyAmount,
   formatIdr,
+  formatIdrInCurrency,
   formatJpy,
   formatRelativeDate,
   formatUsd,
   getCardImageUrl,
+  getVariantUnitCurrencyAmount,
   isSafeExternalUrl,
 } from '../utils/pricing';
 import { formatFolderPath } from '../utils/folderTree';
@@ -123,11 +127,18 @@ export function CardDetailModal({
   onUpdateWishlistItem,
   onRemoveWishlistItem,
 }: CardDetailModalProps) {
+  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
   const [artLang, setArtLang] = useState<'jp' | 'en'>(preferredLang);
   const [historyData, setHistoryData] = useState<CardHistoryResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [timeframe, setTimeframe] = useState<Timeframe>('ALL');
-  const [chartCurrency, setChartCurrency] = useState<ChartCurrency>('IDR');
+  const [chartCurrency, setChartCurrency] = useState<ChartCurrency>(
+    () => currencyPrefs.primary.toUpperCase() as ChartCurrency
+  );
+
+  useEffect(() => {
+    setChartCurrency(currencyPrefs.primary.toUpperCase() as ChartCurrency);
+  }, [currencyPrefs.primary]);
 
   const {
     cachedUrls,
@@ -562,7 +573,17 @@ export function CardDetailModal({
                           />
                           {sp.primaryIdr !== null && (
                             <span className="text-[10px] opacity-85 tabular-nums">
-                              {formatIdr(sp.primaryIdr, true)}
+                              {formatCurrencyAmount(
+                                getVariantUnitCurrencyAmount(
+                                  sp.primaryIdr,
+                                  sp,
+                                  undefined,
+                                  currencyPrefs.primary,
+                                  rates
+                                ),
+                                currencyPrefs.primary,
+                                true
+                              )}
                             </span>
                           )}
                         </button>
@@ -637,14 +658,28 @@ export function CardDetailModal({
                     <span className="font-mono">×{rates.jpRate}</span>
                   </div>
                   <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
-                    {formatIdr(prices.jpIdr)}
+                    {currencyPrefs.primary === 'idr'
+                      ? formatIdr(prices.jpIdr)
+                      : currencyPrefs.primary === 'jpy'
+                        ? formatJpy(prices.jpJpy)
+                        : formatIdrInCurrency(prices.jpIdr, 'usd', rates)}
                   </div>
                   <div className="mt-2 flex items-center justify-between text-xs font-mono">
                     <span className="text-slate-600 dark:text-slate-300">
-                      {formatJpy(prices.jpJpy)}
+                      {orderedCurrencies
+                        .slice(1)
+                        .map((c) =>
+                          c === 'idr'
+                            ? formatIdr(prices.jpIdr)
+                            : c === 'jpy'
+                              ? formatJpy(prices.jpJpy)
+                              : formatIdrInCurrency(prices.jpIdr, 'usd', rates)
+                        )
+                        .join(' · ')}
                       {variant.jpUpdatedAt && (
-                        <span className="ml-2 text-slate-400">
-                          · {formatRelativeDate(variant.jpUpdatedAt)}
+                        <span className={orderedCurrencies.length > 1 ? 'ml-2 text-slate-400' : 'text-slate-400'}>
+                          {orderedCurrencies.length > 1 ? '· ' : ''}
+                          {formatRelativeDate(variant.jpUpdatedAt)}
                         </span>
                       )}
                     </span>
@@ -677,14 +712,28 @@ export function CardDetailModal({
                     <span className="font-mono">×{rates.usRate.toLocaleString('id-ID')}</span>
                   </div>
                   <div className="mt-2 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
-                    {formatIdr(prices.usIdr)}
+                    {currencyPrefs.primary === 'idr'
+                      ? formatIdr(prices.usIdr)
+                      : currencyPrefs.primary === 'usd'
+                        ? formatUsd(prices.usUsd)
+                        : formatIdrInCurrency(prices.usIdr, 'jpy', rates)}
                   </div>
                   <div className="mt-2 flex items-center justify-between text-xs font-mono">
                     <span className="text-slate-600 dark:text-slate-300">
-                      {formatUsd(prices.usUsd)}
+                      {orderedCurrencies
+                        .slice(1)
+                        .map((c) =>
+                          c === 'idr'
+                            ? formatIdr(prices.usIdr)
+                            : c === 'usd'
+                              ? formatUsd(prices.usUsd)
+                              : formatIdrInCurrency(prices.usIdr, 'jpy', rates)
+                        )
+                        .join(' · ')}
                       {variant.usUpdatedAt && (
-                        <span className="ml-2 text-slate-400">
-                          · {formatRelativeDate(variant.usUpdatedAt)}
+                        <span className={orderedCurrencies.length > 1 ? 'ml-2 text-slate-400' : 'text-slate-400'}>
+                          {orderedCurrencies.length > 1 ? '· ' : ''}
+                          {formatRelativeDate(variant.usUpdatedAt)}
                         </span>
                       )}
                     </span>

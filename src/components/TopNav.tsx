@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { useImageCache } from '../context/ImageCacheContext';
 import type { ActiveTab, AuthUserInfo, ExchangeRates, ListingOwnerRole } from '../types';
+import { CurrencySelector } from './CurrencySelector';
 import { RoleBadge } from './RoleBadge';
 
 interface TopNavProps {
@@ -110,8 +111,10 @@ export function TopNav({
             })}
           </nav>
 
-          {/* Zone 3: Image Mode Toggle + Account & Rates Drawer */}
+          {/* Zone 3: Currency Picker + Image Mode Toggle + Account & Rates Drawer */}
           <div className="flex items-center gap-2 shrink-0">
+            <CurrencySelector variant="topnav" align="right" />
+
             <button
               type="button"
               onClick={openNetworkModal}
