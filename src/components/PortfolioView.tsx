@@ -300,13 +300,19 @@ export function PortfolioView({
   onDownloadBackup,
   onRunUndoableBatch,
 }: PortfolioViewProps) {
-  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const { prefs: currencyPrefs, orderedCurrencies, actionEdition } = useCurrency();
   const secondaryCurrencies = orderedCurrencies.slice(1);
   const fmtMoney = (idrVal: number | null | undefined, compact = false) =>
     formatIdrInCurrency(idrVal, currencyPrefs.primary, rates, compact);
   const [selectedFolderId, setSelectedFolderId] = useState<string>('all');
   const [search, setSearch] = useState('');
   const [editionFilter, setEditionFilter] = useState<'all' | 'JP' | 'EN'>('all');
+  const effectiveEditionFilter: 'all' | 'JP' | 'EN' =
+    actionEdition === 'mix' ? editionFilter : actionEdition;
+  const isMutedOtherEdition = (ed: CardEdition) =>
+    (actionEdition === 'EN' && ed === 'JP') || (actionEdition === 'JP' && ed === 'EN');
+  const mutedEditionLabel = (ed: CardEdition) =>
+    ed === 'JP' ? 'Japanese cards' : 'English cards';
   const [cardTypeFilter, setCardTypeFilter] = useState<'all' | CardCategory>('all');
   const [holomemBloomFilter, setHolomemBloomFilter] = useState<HolomemBloomFilter>('all');
   const [supportSubtypeFilter, setSupportSubtypeFilter] = useState<SupportSubtypeFilter>('all');
@@ -570,6 +576,7 @@ export function PortfolioView({
     }
 
     for (const item of portfolio) {
+      if (effectiveEditionFilter !== 'all' && item.edition !== effectiveEditionFilter) continue;
       const v = variantMap.get(item.variantId);
       if (!v) continue;
       const fid = map.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
@@ -580,6 +587,7 @@ export function PortfolioView({
     }
 
     for (const w of wishlist) {
+      if (effectiveEditionFilter !== 'all' && w.edition !== effectiveEditionFilter) continue;
       const v = variantMap.get(w.variantId);
       if (!v) continue;
       const fid = map.has(w.folderId) ? w.folderId : DEFAULT_FOLDER_ID;
@@ -592,7 +600,7 @@ export function PortfolioView({
     }
 
     return map;
-  }, [folders, portfolio, wishlist, variantMap, rates]);
+  }, [folders, portfolio, wishlist, variantMap, rates, effectiveEditionFilter]);
 
   const folderRollupStats = useMemo(() => {
     const map = new Map<
@@ -649,7 +657,14 @@ export function PortfolioView({
         } else if (!scopedFolderIds.has(fid)) {
           return false;
         }
-        if (editionFilter !== 'all' && item.edition !== editionFilter) return false;
+        // In EN/JP mode, keep opposite-edition cards visible (greyed out with label)
+        if (
+          effectiveEditionFilter !== 'all' &&
+          item.edition !== effectiveEditionFilter &&
+          !isMutedOtherEdition(item.edition)
+        ) {
+          return false;
+        }
         return true;
       })
       .map((item) => {
@@ -730,7 +745,8 @@ export function PortfolioView({
     validFolderIdsSet,
     effectiveFolderId,
     scopedFolderIds,
-    editionFilter,
+    effectiveEditionFilter,
+    actionEdition,
     cardTypeFilter,
     holomemBloomFilter,
     supportSubtypeFilter,
@@ -754,7 +770,7 @@ export function PortfolioView({
         }
         return scopedFolderIds.has(fid);
       })
-      .filter((w) => editionFilter === 'all' || w.edition === editionFilter)
+      .filter((w) => effectiveEditionFilter === 'all' || w.edition === effectiveEditionFilter)
       .map((w) => {
         const variant = variantMap.get(w.variantId);
         if (!variant) return null;
@@ -793,7 +809,7 @@ export function PortfolioView({
     validFolderIdsSet,
     effectiveFolderId,
     scopedFolderIds,
-    editionFilter,
+    effectiveEditionFilter,
     cardTypeFilter,
     holomemBloomFilter,
     supportSubtypeFilter,
@@ -1010,6 +1026,7 @@ export function PortfolioView({
     let marketIdr = 0;
     let costIdr = 0;
     let copies = 0;
+    let unique = 0;
     let templateCopies = 0;
     let templateReferenceIdr = 0;
     let proxyCopies = 0;
@@ -1033,6 +1050,8 @@ export function PortfolioView({
     };
 
     for (const row of ownedRows) {
+      if (isMutedOtherEdition(row.item.edition)) continue;
+      unique += 1;
       if (isStaplesFolder || row.item.folderId === STAPLES_FOLDER_ID) {
         templateCopies += row.item.quantity;
         templateReferenceIdr += row.totalMarketIdr;
@@ -1080,7 +1099,7 @@ export function PortfolioView({
       templateReferenceIdr,
       proxyCopies,
       proxyReferenceIdr,
-      unique: ownedRows.length,
+      unique,
       jpValueIdr,
       enValueIdr,
       totalJpy,
@@ -1097,6 +1116,7 @@ export function PortfolioView({
     excludedValuationFolderIds,
     isStaplesFolder,
     isProxyFolder,
+    actionEdition,
   ]);
 
   // Active folders summary (excludes Sold, Support Staples & Proxy folders completely from counts & value)
@@ -1649,6 +1669,7 @@ export function PortfolioView({
     >
       {oRows.map((row) => {
         const isChecked = selectedItemIds.has(row.item.id);
+        const isMutedJp = isMutedOtherEdition(row.item.edition);
         const isCardDragOver =
           dragOverCardId === row.item.id && draggingCardId !== row.item.id;
         const showFolderBadge =
@@ -1681,6 +1702,8 @@ export function PortfolioView({
               setDragOverCardId(null);
             }}
             className={`group relative flex flex-col rounded-xl border bg-white dark:bg-slate-900/70 overflow-hidden transition-colors ${
+              isMutedJp ? 'opacity-60 hover:opacity-85 ' : ''
+            }${
               isCardDragOver
                 ? 'border-sky-500 ring-2 ring-sky-400/50'
                 : isChecked
@@ -1714,8 +1737,17 @@ export function PortfolioView({
                 variant={row.variant}
                 preferredLang={row.item.edition === 'EN' ? 'en' : 'jp'}
                 compact={compactDensity}
-                className="h-full w-full transition-transform duration-200 group-hover:scale-[1.03]"
+                className={`h-full w-full transition-transform duration-200 group-hover:scale-[1.03] ${
+                  isMutedJp ? 'grayscale' : ''
+                }`}
               />
+              {isMutedJp && (
+                <div className="pointer-events-none absolute inset-x-1.5 top-1/2 -translate-y-1/2 flex justify-center">
+                  <span className="rounded bg-slate-950/85 border border-slate-500/60 px-2 py-0.5 text-[10px] font-bold tracking-wide text-slate-100 shadow-sm text-center">
+                    {mutedEditionLabel(row.item.edition)}
+                  </span>
+                </div>
+              )}
               {!selectMode && (
                 <span className="absolute left-1.5 top-1.5 rounded bg-slate-950/85 px-1.5 py-0.5 font-mono text-[11px] font-bold text-white tabular-nums">
                   ×{row.item.quantity}
@@ -1788,6 +1820,11 @@ export function PortfolioView({
                     <span className="truncate">{row.variant.cardNumber}</span>
                     <RarityBadge rarity={row.variant.rarity} size="xs" />
                     <EditionBadge edition={row.item.edition} size="xs" />
+                    {isMutedJp && (
+                      <span className="rounded bg-slate-200 dark:bg-slate-800 px-1 py-0.5 font-sans text-[9px] font-semibold text-slate-700 dark:text-slate-300">
+                        {mutedEditionLabel(row.item.edition)}
+                      </span>
+                    )}
                     {showFolderBadge && (
                       <span className="truncate text-sky-600 dark:text-sky-400">
                         · {row.folderName}
@@ -2074,6 +2111,7 @@ export function PortfolioView({
     <div className="divide-y divide-slate-100 dark:divide-slate-800/80">
       {oRows.map((row) => {
         const isChecked = selectedItemIds.has(row.item.id);
+        const isMutedJp = isMutedOtherEdition(row.item.edition);
         const isCardDragOver =
           dragOverCardId === row.item.id && draggingCardId !== row.item.id;
         const showFolderBadge =
@@ -2106,6 +2144,8 @@ export function PortfolioView({
               setDragOverCardId(null);
             }}
             className={`flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 px-4 py-2.5 text-xs transition-colors ${
+              isMutedJp ? 'opacity-55 hover:opacity-80 ' : ''
+            }${
               isCardDragOver
                 ? 'bg-sky-500/15 ring-1 ring-inset ring-sky-500'
                 : isChecked
@@ -2142,7 +2182,7 @@ export function PortfolioView({
                   variant={row.variant}
                   preferredLang={row.item.edition === 'EN' ? 'en' : 'jp'}
                   compact
-                  className="h-10 w-7 rounded-xs shrink-0"
+                  className={`h-10 w-7 rounded-xs shrink-0 ${isMutedJp ? 'grayscale' : ''}`}
                 />
                 <div className="min-w-0">
                   <div className="font-semibold text-slate-950 dark:text-white truncate max-w-[220px] sm:max-w-[300px]">
@@ -2152,6 +2192,11 @@ export function PortfolioView({
                     <span>{row.variant.cardNumber}</span>
                     <RarityBadge rarity={row.variant.rarity} size="xs" />
                     <EditionBadge edition={row.item.edition} size="xs" variant="solid" />
+                    {isMutedJp && (
+                      <span className="rounded bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                        {mutedEditionLabel(row.item.edition)}
+                      </span>
+                    )}
                     {showFolderBadge && (
                       <span className="text-sky-600 dark:text-sky-400">· {row.folderName}</span>
                     )}
@@ -2354,6 +2399,7 @@ export function PortfolioView({
         <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70 text-xs">
           {oRows.map((row) => {
             const isChecked = selectedItemIds.has(row.item.id);
+            const isMutedJp = isMutedOtherEdition(row.item.edition);
             const isCardDragOver =
               dragOverCardId === row.item.id && draggingCardId !== row.item.id;
             const showFolderBadge =
@@ -2386,6 +2432,8 @@ export function PortfolioView({
                   setDragOverCardId(null);
                 }}
                 className={`transition-colors ${
+                  isMutedJp ? 'opacity-55 hover:opacity-80 ' : ''
+                }${
                   isCardDragOver
                     ? 'bg-sky-500/15'
                     : isChecked
@@ -2421,7 +2469,7 @@ export function PortfolioView({
                       variant={row.variant}
                       preferredLang={row.item.edition === 'EN' ? 'en' : 'jp'}
                       compact
-                      className="h-11 w-8 rounded-xs shrink-0"
+                      className={`h-11 w-8 rounded-xs shrink-0 ${isMutedJp ? 'grayscale' : ''}`}
                     />
                     <div className="min-w-0">
                       <div className="font-semibold text-slate-950 dark:text-white hover:text-sky-500 truncate max-w-[200px]">
@@ -2430,6 +2478,11 @@ export function PortfolioView({
                       <div className="mt-0.5 flex flex-wrap items-center gap-1.5 font-mono text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{row.variant.cardNumber}</span>
                         <RarityBadge rarity={row.variant.rarity} size="xs" />
+                        {isMutedJp && (
+                          <span className="rounded bg-slate-200 dark:bg-slate-800 px-1.5 py-0.5 font-sans text-[10px] font-semibold text-slate-700 dark:text-slate-300">
+                            {mutedEditionLabel(row.item.edition)}
+                          </span>
+                        )}
                         {showFolderBadge && (
                           <span className="text-sky-600 dark:text-sky-400">· {row.folderName}</span>
                         )}
@@ -2800,10 +2853,13 @@ export function PortfolioView({
               if (entry.kind === 'owned') {
                 const { row } = entry;
                 const isChecked = selectedItemIds.has(row.item.id);
+                const isMutedJp = isMutedOtherEdition(row.item.edition);
                 return (
                   <div
                     key={row.item.id}
                     className={`group relative flex flex-col rounded-lg border p-1.5 sm:p-2 bg-white/80 dark:bg-slate-900/80 transition-colors ${
+                      isMutedJp ? 'opacity-60 hover:opacity-85 ' : ''
+                    }${
                       isChecked
                         ? 'border-sky-500 ring-2 ring-sky-500/30'
                         : 'border-slate-300/80 dark:border-slate-800 hover:border-sky-500/70'
@@ -2836,8 +2892,17 @@ export function PortfolioView({
                       <CardImage
                         variant={row.variant}
                         preferredLang={row.item.edition === 'EN' ? 'en' : 'jp'}
-                        className="h-full w-full transition-transform duration-200 group-hover:scale-[1.03]"
+                        className={`h-full w-full transition-transform duration-200 group-hover:scale-[1.03] ${
+                          isMutedJp ? 'grayscale' : ''
+                        }`}
                       />
+                      {isMutedJp && (
+                        <div className="pointer-events-none absolute inset-x-1 top-1/2 -translate-y-1/2 flex justify-center">
+                          <span className="rounded bg-slate-950/85 border border-slate-500/60 px-1.5 py-0.5 text-[9px] sm:text-[10px] font-bold tracking-wide text-slate-100 shadow-sm text-center">
+                            {mutedEditionLabel(row.item.edition)}
+                          </span>
+                        </div>
+                      )}
                       {!selectMode && (
                         <span className="absolute left-1.5 top-1.5 rounded bg-slate-950/85 px-1.5 py-0.5 font-mono text-[10px] sm:text-xs font-bold text-white tabular-nums">
                           ×{row.item.quantity}
@@ -4504,9 +4569,15 @@ export function PortfolioView({
                       <button
                         key={ed}
                         type="button"
+                        disabled={actionEdition !== 'mix'}
+                        title={
+                          actionEdition !== 'mix'
+                            ? `Locked to ${actionEdition} Mode`
+                            : undefined
+                        }
                         onClick={() => setEditionFilter(ed)}
-                        className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                          editionFilter === ed
+                        className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                          effectiveEditionFilter === ed
                             ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
                             : 'text-slate-500 dark:text-slate-400'
                         }`}

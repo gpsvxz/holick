@@ -127,7 +127,7 @@ export function CardDetailModal({
   onUpdateWishlistItem,
   onRemoveWishlistItem,
 }: CardDetailModalProps) {
-  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const { prefs: currencyPrefs, orderedCurrencies, actionEdition } = useCurrency();
   const [artLang, setArtLang] = useState<'jp' | 'en'>(preferredLang);
   const [historyData, setHistoryData] = useState<CardHistoryResponse | null>(null);
   const [historyLoading, setHistoryLoading] = useState(false);
@@ -161,19 +161,23 @@ export function CardDetailModal({
   // Sync defaults when selected variant changes
   useEffect(() => {
     if (!variant) return;
-    setArtLang(preferredLang);
+    const effectiveLang: 'jp' | 'en' =
+      actionEdition === 'JP' ? 'jp' : actionEdition === 'EN' ? 'en' : preferredLang;
+    setArtLang(effectiveLang);
     const { hasJp, hasEn } = getVariantAvailability(variant);
-    let chosenEd: CardEdition = preferredLang === 'en' ? 'EN' : 'JP';
-    if (chosenEd === 'EN' && !hasEn && hasJp) {
-      chosenEd = 'JP';
-    } else if (chosenEd === 'JP' && !hasJp && hasEn) {
-      chosenEd = 'EN';
+    let chosenEd: CardEdition = effectiveLang === 'en' ? 'EN' : 'JP';
+    if (actionEdition === 'mix') {
+      if (chosenEd === 'EN' && !hasEn && hasJp) {
+        chosenEd = 'JP';
+      } else if (chosenEd === 'JP' && !hasJp && hasEn) {
+        chosenEd = 'EN';
+      }
     }
     setEdition(chosenEd);
     const p = computeVariantPrices(variant, rates, chosenEd);
     setBuyPriceIdr(p.primaryIdr ?? 0);
     setImageLoadedOverride(false);
-  }, [variant, preferredLang, rates]);
+  }, [variant, preferredLang, actionEdition, rates]);
 
   // Fetch real historical prices from hocg-fan-sim-prices via server proxy or direct GitHub Pages CORS fallback
   useEffect(() => {
@@ -641,8 +645,9 @@ export function CardDetailModal({
 
             {/* Right Column: Dual-Market Pricing, Real Price History Chart, Add to Portfolio, Skills */}
             <div className="lg:col-span-8 space-y-6">
-              {/* Live Market Price Comparison (greys out the opposite market when JP or EN is selected) */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              {/* Live Market Price Comparison (shows only active market in JP/EN mode) */}
+              <div className={`grid grid-cols-1 ${actionEdition === 'mix' ? 'sm:grid-cols-2' : ''} gap-4`}>
+                {actionEdition !== 'EN' && (
                 <div
                   className={`rounded-xl border p-4 flex flex-col justify-between transition-opacity ${
                     artLang === 'jp'
@@ -696,7 +701,9 @@ export function CardDetailModal({
                     )}
                   </div>
                 </div>
+                )}
 
+                {actionEdition !== 'JP' && (
                 <div
                   className={`rounded-xl border p-4 flex flex-col justify-between transition-opacity ${
                     artLang === 'en'
@@ -750,6 +757,7 @@ export function CardDetailModal({
                     )}
                   </div>
                 </div>
+                )}
               </div>
 
               {/* Historical Price Chart */}

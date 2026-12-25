@@ -1069,6 +1069,852 @@ async function startServer() {
     }
   });
 
+  // Live HoloArchive Google Docs scraper + Bushiroad Deck Log resolver (cached 30 min)
+  type HoloArchiveColor = 'white' | 'green' | 'red' | 'blue' | 'purple' | 'yellow';
+  const HOLOARCHIVE_DOCS: Record<HoloArchiveColor, string> = {
+    white: '1jU2ylyRSEje-zAIggsCQg6wxE8Nf9eQ3QdxyYMFvyNk',
+    green: '17ujgtoUaj0klaZ64h0axiWo3ljUWjQ-p5D_x-wfYl-A',
+    red: '1uXCqIqNBotlLhZ94aGoqLeKTK3BBnUvcc4K43oRWGFo',
+    blue: '1U2waQtIuD38vgjR-1NiDkuP2fqyFj3ti3tPy0EYja4k',
+    purple: '1DB5Asfkb5laCbYRMPGAgjmrV9Kf6yKp-sQqD-9WJGbg',
+    yellow: '1bb40IWIkIZeHfVeOxg2VtLW2ocr6b3faRkv8qzV1N3U',
+  };
+  const DOC_ID_PATTERN = /^[A-Za-z0-9_-]{20,80}$/;
+
+  interface HoloArchiveParsedMeta {
+    color: HoloArchiveColor;
+    deck: string;
+    deckNote: string;
+    variant: string;
+    set: string;
+    stats: {
+      early?: string;
+      late?: string;
+      difficulty?: string;
+      consistency?: string;
+    };
+    summary: string;
+    code: string;
+    url: string;
+  }
+
+  interface HoloArchivePayload {
+    source: string;
+    updatedAt: string;
+    docs: Record<HoloArchiveColor, string>;
+    recipes: Array<{
+      id: string;
+      color: HoloArchiveColor;
+      deck: string;
+      deckNote?: string;
+      variant: string;
+      set: string;
+      stats: HoloArchiveParsedMeta['stats'];
+      summary: string;
+      code: string;
+      sourceUrl: string;
+      deckLogTitle?: string;
+      edition: 'JP' | 'EN';
+      oshi: Array<{ cardNumber: string; quantity: number; rarity?: string }>;
+      mainDeck: Array<{ cardNumber: string; quantity: number; rarity?: string }>;
+      cheerDeck: Array<{ cardNumber: string; quantity: number; rarity?: string }>;
+      totalCards: number;
+    }>;
+    liveSynced: boolean;
+    failedCodes: string[];
+  }
+
+  let holoArchiveCache: {
+    data: HoloArchivePayload;
+    expiresAt: number;
+    lastRefreshAt: number;
+  } | null = null;
+  const HOLOARCHIVE_TTL_MS = 30 * 60 * 1000;
+  const HOLOARCHIVE_COOLDOWN_MS = 30 * 1000;
+
+  function decodeHtmlEntities(input: string): string {
+    return input
+      .replace(/&#x([0-9a-fA-F]+);/g, (_m, hex) => {
+        const cp = parseInt(hex, 16);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&#(\d+);/g, (_m, dec) => {
+        const cp = parseInt(dec, 10);
+        return Number.isFinite(cp) ? String.fromCodePoint(cp) : '';
+      })
+      .replace(/&amp;/g, '&')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&nbsp;/g, ' ');
+  }
+
+  function extractRealDeckLogUrlFromHref(rawHref: string): string | null {
+    let href = decodeHtmlEntities(rawHref).trim();
+    if (href.includes('google.com/url?')) {
+      try {
+        const u = new URL(href);
+        const q = u.searchParams.get('q');
+        if (q) href = q;
+      } catch {
+        // Keep raw href
+      }
+    }
+    const m = href.match(
+      /^https:\/\/decklog(?:-en)?\.bushiroad\.com\/(?:(?:ja|en)\/)?view\/([A-Za-z0-9]{4,16})/i
+    );
+    return m ? m[0] : null;
+  }
+
+  function parseHoloArchiveMobileHtml(
+    color: HoloArchiveColor,
+    rawHtml: string
+  ): HoloArchiveParsedMeta[] {
+    const bodyIdx = rawHtml.indexOf('<body');
+    const body = bodyIdx >= 0 ? rawHtml.slice(bodyIdx) : rawHtml;
+
+    type EventItem =
+      | { kind: 'br' }
+      | { kind: 'text'; fontSize: number; href: string | null; text: string };
+
+    const items: EventItem[] = [];
+    const fontStack: number[] = [11];
+    const linkStack: Array<string | null> = [null];
+    const tagRegex = /<(\/?)([a-zA-Z0-9]+)\b([^>]*)>|([^<]+)/g;
+    let m: RegExpExecArray | null;
+
+    while ((m = tagRegex.exec(body)) !== null) {
+      if (m[4] !== undefined) {
+        const decoded = decodeHtmlEntities(m[4]);
+        if (decoded) {
+          items.push({
+            kind: 'text',
+            fontSize: fontStack[fontStack.length - 1],
+            href: linkStack[linkStack.length - 1],
+            text: decoded,
+          });
+        }
+        continue;
+      }
+
+      const isClose = m[1] === '/';
+      const tag = (m[2] || '').toLowerCase();
+      const attrs = m[3] || '';
+
+      if (tag === 'p' || tag === 'div' || tag === 'br' || tag === 'li' || tag === 'h1' || tag === 'h2' || tag === 'h3' || tag === 'h4') {
+        items.push({ kind: 'br' });
+      }
+      if (tag === 'span') {
+        if (isClose) {
+          if (fontStack.length > 1) fontStack.pop();
+        } else {
+          const fsMatch = attrs.match(/font-size:\s*(\d+(?:\.\d+)?)pt/i);
+          fontStack.push(fsMatch ? Number(fsMatch[1]) : fontStack[fontStack.length - 1]);
+        }
+      }
+      if (tag === 'a') {
+        if (isClose) {
+          if (linkStack.length > 1) linkStack.pop();
+        } else {
+          const hrefMatch = attrs.match(/href\s*=\s*"([^"]+)"/i) || attrs.match(/href\s*=\s*'([^']+)'/i);
+          linkStack.push(hrefMatch ? hrefMatch[1] : null);
+        }
+      }
+    }
+
+    const lines: Array<Array<{ fontSize: number; href: string | null; text: string }>> = [];
+    let curLine: Array<{ fontSize: number; href: string | null; text: string }> = [];
+    for (const ev of items) {
+      if (ev.kind === 'br') {
+        if (curLine.length > 0) {
+          lines.push(curLine);
+          curLine = [];
+        }
+      } else {
+        curLine.push({ fontSize: ev.fontSize, href: ev.href, text: ev.text });
+      }
+    }
+    if (curLine.length > 0) lines.push(curLine);
+
+    let curDeck: string | null = null;
+    let curDeckNote = '';
+    let curDeckDesc = '';
+    let curVariant: string | null = null;
+    let curVariantDesc = '';
+    let curSet = '';
+    let curStats: HoloArchiveParsedMeta['stats'] = {};
+    const results: HoloArchiveParsedMeta[] = [];
+
+    for (const line of lines) {
+      const fullTxt = line
+        .map((t) => t.text)
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!fullTxt) continue;
+      const maxFs = line.reduce((acc, t) => (t.text.trim() ? Math.max(acc, t.fontSize) : acc), 0);
+
+      if (/^(JP|EN)\s+Tier\s+List/i.test(fullTxt)) {
+        break;
+      }
+
+      const foundUrls: string[] = [];
+      for (const seg of line) {
+        if (seg.href) {
+          const dlUrl = extractRealDeckLogUrlFromHref(seg.href);
+          if (dlUrl && !foundUrls.includes(dlUrl)) {
+            foundUrls.push(dlUrl);
+          }
+        }
+      }
+      if (foundUrls.length > 0) {
+        for (const u of foundUrls) {
+          const code = u.replace(/\/+$/, '').split('/').pop()!.toUpperCase();
+          results.push({
+            color,
+            deck: curDeck || 'Unknown Deck',
+            deckNote: curDeckNote,
+            variant: curVariant || curDeck || 'Standard',
+            set: curSet,
+            stats: { ...curStats },
+            summary: (curVariantDesc || curDeckDesc).slice(0, 360),
+            code,
+            url: u,
+          });
+        }
+        continue;
+      }
+
+      if (
+        maxFs >= 32 &&
+        fullTxt.length < 80 &&
+        !fullTxt.toLowerCase().startsWith('holoarchive') &&
+        !fullTxt.toLowerCase().includes('coloured decks')
+      ) {
+        if (fullTxt.startsWith('(') && fullTxt.endsWith(')')) {
+          curDeckNote = fullTxt.slice(1, -1).trim();
+        } else {
+          curDeck = fullTxt;
+          curDeckNote = '';
+          curDeckDesc = '';
+          curVariant = null;
+          curVariantDesc = '';
+          curSet = '';
+          curStats = {};
+        }
+        continue;
+      }
+
+      if (
+        maxFs >= 23 &&
+        maxFs < 32 &&
+        fullTxt.length < 90 &&
+        !/^(Early|Late|Difficulty|Consistency)\b/i.test(fullTxt)
+      ) {
+        curVariant = fullTxt;
+        curVariantDesc = '';
+        curStats = {};
+        continue;
+      }
+
+      const setMatch = fullTxt.match(
+        /^(Set\s+\d+(?:\s*[-–]\s*\d+)?(?:\s*\([^)]+\))?|Extra\s+Booster\s+\d+|Start\s+Deck[^:\n]*)$/i
+      );
+      if (setMatch) {
+        curSet = setMatch[1].trim();
+        continue;
+      }
+
+      let isStat = false;
+      const statPairs: Array<[keyof HoloArchiveParsedMeta['stats'], string]> = [
+        ['early', 'Early Strength:'],
+        ['late', 'Late Strength:'],
+        ['difficulty', 'Difficulty:'],
+        ['consistency', 'Consistency:'],
+      ];
+      for (const [key, prefix] of statPairs) {
+        if (fullTxt.startsWith(prefix)) {
+          curStats[key] = fullTxt.slice(prefix.length).trim();
+          isStat = true;
+          break;
+        }
+      }
+      if (!isStat && curDeck && fullTxt.length > 35) {
+        if (curVariant && !curVariantDesc) {
+          curVariantDesc = fullTxt;
+        } else if (!curVariant && !curDeckDesc) {
+          curDeckDesc = fullTxt;
+        }
+      }
+    }
+
+    return results;
+  }
+
+  async function resolveHoloArchiveDeck(meta: HoloArchiveParsedMeta) {
+    const isJaOnEn = /decklog-en\.bushiroad\.com\/ja\//i.test(meta.url);
+    const isEn = /decklog-en\.bushiroad\.com\/view\//i.test(meta.url);
+    const targets: DeckLogTarget[] = isJaOnEn
+      ? ['en-ja', 'jp', 'en']
+      : isEn
+      ? ['en', 'en-ja']
+      : ['jp', 'en-ja'];
+
+    for (const target of targets) {
+      try {
+        const fetched = await fetchDeckLogFromTarget(target, meta.code);
+        if (!fetched) continue;
+        const oshi = sanitizeDeckLogCards(fetched.rawDeck.p_list, 'oshi').map((r) => ({
+          cardNumber: r.cardNumber,
+          quantity: r.quantity,
+          ...(r.rarity ? { rarity: r.rarity } : {}),
+        }));
+        const mainDeck = sanitizeDeckLogCards(fetched.rawDeck.list, 'main').map((r) => ({
+          cardNumber: r.cardNumber,
+          quantity: r.quantity,
+          ...(r.rarity ? { rarity: r.rarity } : {}),
+        }));
+        const cheerDeck = sanitizeDeckLogCards(fetched.rawDeck.sub_list, 'cheer').map((r) => ({
+          cardNumber: r.cardNumber,
+          quantity: r.quantity,
+          ...(r.rarity ? { rarity: r.rarity } : {}),
+        }));
+        const gid = extractGameTitleId(fetched.rawDeck);
+        const totalCards = [...oshi, ...mainDeck, ...cheerDeck].reduce(
+          (sum, c) => sum + c.quantity,
+          0
+        );
+        return {
+          ok: true as const,
+          recipe: {
+            id: `${meta.color}_${meta.code}`,
+            color: meta.color,
+            deck: meta.deck,
+            ...(meta.deckNote ? { deckNote: meta.deckNote } : {}),
+            variant: meta.variant,
+            set: meta.set,
+            stats: meta.stats,
+            summary: meta.summary,
+            code: meta.code,
+            sourceUrl: meta.url,
+            deckLogTitle:
+              typeof fetched.rawDeck.title === 'string'
+                ? fetched.rawDeck.title.trim().slice(0, 100)
+                : '',
+            edition: (gid === 8 ? 'EN' : 'JP') as 'JP' | 'EN',
+            oshi,
+            mainDeck,
+            cheerDeck,
+            totalCards,
+          },
+        };
+      } catch {
+        // Try next target
+      }
+    }
+    return { ok: false as const, code: meta.code };
+  }
+
+  async function mapWithConcurrency<T, R>(
+    items: T[],
+    limit: number,
+    worker: (item: T) => Promise<R>
+  ): Promise<R[]> {
+    const out: R[] = new Array(items.length);
+    let idx = 0;
+    const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (idx < items.length) {
+        const current = idx++;
+        out[current] = await worker(items[current]);
+      }
+    });
+    await Promise.all(runners);
+    return out;
+  }
+
+  app.get('/api/holoarchive', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    const now = Date.now();
+    if (holoArchiveCache) {
+      if (!forceRefresh && now < holoArchiveCache.expiresAt) {
+        res.setHeader('Cache-Control', 'public, max-age=600');
+        sendCompressedJson(req, res, holoArchiveCache.data);
+        return;
+      }
+      if (forceRefresh && now - holoArchiveCache.lastRefreshAt < HOLOARCHIVE_COOLDOWN_MS) {
+        res.setHeader('Cache-Control', 'no-store');
+        sendCompressedJson(req, res, holoArchiveCache.data);
+        return;
+      }
+    }
+
+    try {
+      const colors = Object.keys(HOLOARCHIVE_DOCS) as HoloArchiveColor[];
+      const docMetas = await mapWithConcurrency(colors, 3, async (color) => {
+        const docId = HOLOARCHIVE_DOCS[color];
+        if (!DOC_ID_PATTERN.test(docId)) return [];
+        const docUrl = `https://docs.google.com/document/d/${docId}/mobilebasic`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 25000);
+        try {
+          const resp = await fetch(docUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': DECK_LOG_USER_AGENT },
+          });
+          if (!resp.ok) {
+            throw new Error(`Google Doc HTTP ${resp.status} for ${color}`);
+          }
+          const html = await resp.text();
+          return parseHoloArchiveMobileHtml(color, html);
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+
+      const allMetas = docMetas.flat();
+      if (allMetas.length === 0) {
+        throw new Error('No HoloArchive deck recipes parsed from source documents.');
+      }
+
+      const resolved = await mapWithConcurrency(allMetas, 6, resolveHoloArchiveDeck);
+      const recipes: HoloArchivePayload['recipes'] = [];
+      const failedCodes: string[] = [];
+      for (const item of resolved) {
+        if (item.ok) recipes.push(item.recipe);
+        else failedCodes.push(item.code);
+      }
+
+      const payload: HoloArchivePayload = {
+        source: 'HoloArchive by Chocolat',
+        updatedAt: new Date().toISOString(),
+        docs: { ...HOLOARCHIVE_DOCS },
+        recipes,
+        liveSynced: true,
+        failedCodes,
+      };
+
+      holoArchiveCache = {
+        data: payload,
+        expiresAt: Date.now() + HOLOARCHIVE_TTL_MS,
+        lastRefreshAt: Date.now(),
+      };
+
+      res.setHeader('Cache-Control', forceRefresh ? 'no-store' : 'public, max-age=600');
+      sendCompressedJson(req, res, payload);
+    } catch (err) {
+      console.error('Failed to refresh HoloArchive decks:', err);
+      if (holoArchiveCache) {
+        sendCompressedJson(req, res, holoArchiveCache.data);
+        return;
+      }
+      res.status(502).json({
+        error: 'Could not reach HoloArchive Google Docs right now. Using cached data instead.',
+      });
+    }
+  });
+
+  // Legacy/older GDoc deck recipes (all sets including Set 1-9 image decklists)
+  interface HoloArchiveLegacyItem {
+    id: string;
+    color: HoloArchiveColor;
+    deck: string;
+    deckNote?: string;
+    set: string;
+    stats: HoloArchiveParsedMeta['stats'];
+    summary: string;
+    imageUrl: string;
+    docUrl: string;
+    deckLogCode?: string;
+    deckLogUrl?: string;
+  }
+
+  let holoArchiveLegacyCache: {
+    data: { source: string; updatedAt: string; recipes: HoloArchiveLegacyItem[] };
+    expiresAt: number;
+    lastRefreshAt: number;
+  } | null = null;
+
+  function parseHoloArchiveLegacyImages(
+    color: HoloArchiveColor,
+    docId: string,
+    rawHtml: string
+  ): HoloArchiveLegacyItem[] {
+    const bodyIdx = rawHtml.indexOf('<body');
+    const body = bodyIdx >= 0 ? rawHtml.slice(bodyIdx) : rawHtml;
+    const docUrl = `https://docs.google.com/document/d/${docId}/edit?usp=sharing`;
+
+    type Ev =
+      | { kind: 'br' }
+      | { kind: 'text'; fontSize: number; href: string | null; text: string }
+      | { kind: 'bigimg'; src: string };
+
+    const events: Ev[] = [];
+    const fontStack: number[] = [11];
+    const widthStack: number[] = [0];
+    const heightStack: number[] = [0];
+    const linkStack: Array<string | null> = [null];
+    const tagRegex = /<(\/?)([a-zA-Z0-9]+)\b([^>]*)>|([^<]+)/g;
+    let m: RegExpExecArray | null;
+
+    while ((m = tagRegex.exec(body)) !== null) {
+      if (m[4] !== undefined) {
+        const decoded = decodeHtmlEntities(m[4]);
+        if (decoded) {
+          events.push({
+            kind: 'text',
+            fontSize: fontStack[fontStack.length - 1],
+            href: linkStack[linkStack.length - 1],
+            text: decoded,
+          });
+        }
+        continue;
+      }
+
+      const isClose = m[1] === '/';
+      const tag = (m[2] || '').toLowerCase();
+      const attrs = m[3] || '';
+
+      if (
+        tag === 'p' ||
+        tag === 'div' ||
+        tag === 'br' ||
+        tag === 'li' ||
+        tag === 'h1' ||
+        tag === 'h2' ||
+        tag === 'h3' ||
+        tag === 'h4'
+      ) {
+        events.push({ kind: 'br' });
+      }
+      if (tag === 'span') {
+        if (isClose) {
+          if (fontStack.length > 1) fontStack.pop();
+          if (widthStack.length > 1) widthStack.pop();
+          if (heightStack.length > 1) heightStack.pop();
+        } else {
+          const fsMatch = attrs.match(/font-size:\s*(\d+(?:\.\d+)?)pt/i);
+          const wMatch = attrs.match(/width:\s*(\d+(?:\.\d+)?)px/i);
+          const hMatch = attrs.match(/height:\s*(\d+(?:\.\d+)?)px/i);
+          fontStack.push(fsMatch ? Number(fsMatch[1]) : fontStack[fontStack.length - 1]);
+          widthStack.push(wMatch ? Number(wMatch[1]) : widthStack[widthStack.length - 1]);
+          heightStack.push(hMatch ? Number(hMatch[1]) : heightStack[heightStack.length - 1]);
+        }
+      }
+      if (tag === 'a') {
+        if (isClose) {
+          if (linkStack.length > 1) linkStack.pop();
+        } else {
+          const hrefMatch =
+            attrs.match(/href\s*=\s*"([^"]+)"/i) || attrs.match(/href\s*=\s*'([^']+)'/i);
+          linkStack.push(hrefMatch ? hrefMatch[1] : null);
+        }
+      }
+      if (tag === 'img' && !isClose) {
+        const srcMatch =
+          attrs.match(/src\s*=\s*"([^"]+)"/i) || attrs.match(/src\s*=\s*'([^']+)'/i);
+        const src = srcMatch ? decodeHtmlEntities(srcMatch[1]).trim() : '';
+        const w = widthStack[widthStack.length - 1];
+        const h = heightStack[heightStack.length - 1];
+        if (
+          src.startsWith('https://docs.google.com/docs-images-rt/') &&
+          w >= 550 &&
+          h >= 550
+        ) {
+          events.push({ kind: 'bigimg', src });
+        }
+      }
+    }
+
+    let curDeck = '';
+    let curDeckNote = '';
+    let curDeckDesc = '';
+    let curVariantDesc = '';
+    let curSet = '';
+    let curStats: HoloArchiveParsedMeta['stats'] = {};
+    let curDeckLogUrl: string | undefined;
+    let curDeckLogCode: string | undefined;
+    let lineBuf: Array<{ fontSize: number; href: string | null; text: string }> = [];
+    const results: HoloArchiveLegacyItem[] = [];
+    let stopParsing = false;
+
+    const flushLine = () => {
+      if (lineBuf.length === 0 || stopParsing) return;
+      const segs = lineBuf;
+      lineBuf = [];
+      const fullTxt = segs
+        .map((s) => s.text)
+        .join('')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (!fullTxt) return;
+      const maxFs = segs.reduce((acc, s) => (s.text.trim() ? Math.max(acc, s.fontSize) : acc), 0);
+
+      if (/^(JP|EN)\s+Tier\s+List/i.test(fullTxt)) {
+        stopParsing = true;
+        return;
+      }
+
+      for (const seg of segs) {
+        if (seg.href) {
+          const dl = extractRealDeckLogUrlFromHref(seg.href);
+          if (dl) {
+            curDeckLogUrl = dl;
+            curDeckLogCode = dl.replace(/\/+$/, '').split('/').pop()!.toUpperCase();
+            return;
+          }
+        }
+      }
+
+      if (
+        maxFs >= 32 &&
+        fullTxt.length < 80 &&
+        !fullTxt.toLowerCase().startsWith('holoarchive') &&
+        !fullTxt.toLowerCase().includes('coloured decks')
+      ) {
+        if (fullTxt.startsWith('(') && fullTxt.endsWith(')')) {
+          curDeckNote = fullTxt.slice(1, -1).trim();
+        } else {
+          curDeck = fullTxt;
+          curDeckNote = '';
+          curDeckDesc = '';
+          curVariantDesc = '';
+          curSet = '';
+          curStats = {};
+          curDeckLogUrl = undefined;
+          curDeckLogCode = undefined;
+        }
+        return;
+      }
+
+      if (
+        maxFs >= 23 &&
+        maxFs < 32 &&
+        fullTxt.length < 90 &&
+        !/^(Early|Late|Difficulty|Consistency)\b/i.test(fullTxt)
+      ) {
+        curDeck = fullTxt;
+        curVariantDesc = '';
+        curStats = {};
+        curDeckLogUrl = undefined;
+        curDeckLogCode = undefined;
+        return;
+      }
+
+      const setMatch = fullTxt.match(
+        /^(Set\s+\d+(?:\s*[-–]\s*\d+)?(?:\s*\([^)]+\))?|Extra\s+Booster\s+\d+|Start\s+Deck[^:\n]*)$/i
+      );
+      if (setMatch) {
+        curSet = setMatch[1].trim();
+        curDeckLogUrl = undefined;
+        curDeckLogCode = undefined;
+        return;
+      }
+
+      let isStat = false;
+      const statPairs: Array<[keyof HoloArchiveParsedMeta['stats'], string]> = [
+        ['early', 'Early Strength:'],
+        ['late', 'Late Strength:'],
+        ['difficulty', 'Difficulty:'],
+        ['consistency', 'Consistency:'],
+      ];
+      for (const [key, prefix] of statPairs) {
+        if (fullTxt.startsWith(prefix)) {
+          curStats[key] = fullTxt.slice(prefix.length).trim();
+          isStat = true;
+          break;
+        }
+      }
+      if (!isStat && curDeck && fullTxt.length > 35) {
+        if (!curDeckDesc) curDeckDesc = fullTxt;
+        else if (!curVariantDesc) curVariantDesc = fullTxt;
+      }
+    };
+
+    for (const ev of events) {
+      if (stopParsing) break;
+      if (ev.kind === 'bigimg') {
+        flushLine();
+        if (
+          curDeck &&
+          curSet &&
+          !curDeck.toLowerCase().includes('introduction') &&
+          !curDeck.toLowerCase().startsWith('holoarchive')
+        ) {
+          results.push({
+            id: `${color}_legacy_${results.length}`,
+            color,
+            deck: curDeck,
+            ...(curDeckNote ? { deckNote: curDeckNote } : {}),
+            set: curSet,
+            stats: { ...curStats },
+            summary: (curVariantDesc || curDeckDesc).slice(0, 320),
+            imageUrl: ev.src,
+            docUrl,
+            ...(curDeckLogCode ? { deckLogCode: curDeckLogCode } : {}),
+            ...(curDeckLogUrl ? { deckLogUrl: curDeckLogUrl } : {}),
+          });
+          // Reset decklog link so it doesn't leak to next set image
+          curDeckLogCode = undefined;
+          curDeckLogUrl = undefined;
+        }
+      } else if (ev.kind === 'br') {
+        flushLine();
+      } else {
+        lineBuf.push({ fontSize: ev.fontSize, href: ev.href, text: ev.text });
+      }
+    }
+    flushLine();
+
+    return results;
+  }
+
+  app.get('/api/holoarchive/older', async (req, res) => {
+    const forceRefresh = req.query.refresh === '1';
+    const now = Date.now();
+    if (holoArchiveLegacyCache) {
+      if (!forceRefresh && now < holoArchiveLegacyCache.expiresAt) {
+        res.setHeader('Cache-Control', 'public, max-age=600');
+        sendCompressedJson(req, res, holoArchiveLegacyCache.data);
+        return;
+      }
+      if (forceRefresh && now - holoArchiveLegacyCache.lastRefreshAt < HOLOARCHIVE_COOLDOWN_MS) {
+        res.setHeader('Cache-Control', 'no-store');
+        sendCompressedJson(req, res, holoArchiveLegacyCache.data);
+        return;
+      }
+    }
+
+    try {
+      const colors = Object.keys(HOLOARCHIVE_DOCS) as HoloArchiveColor[];
+      const docLists = await mapWithConcurrency(colors, 3, async (color) => {
+        const docId = HOLOARCHIVE_DOCS[color];
+        if (!DOC_ID_PATTERN.test(docId)) return [];
+        const docUrl = `https://docs.google.com/document/d/${docId}/mobilebasic`;
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 25000);
+        try {
+          const resp = await fetch(docUrl, {
+            signal: controller.signal,
+            headers: { 'User-Agent': DECK_LOG_USER_AGENT },
+          });
+          if (!resp.ok) {
+            throw new Error(`Google Doc HTTP ${resp.status} for ${color}`);
+          }
+          const html = await resp.text();
+          return parseHoloArchiveLegacyImages(color, docId, html);
+        } finally {
+          clearTimeout(timer);
+        }
+      });
+
+      const payload = {
+        source: 'HoloArchive by Chocolat',
+        updatedAt: new Date().toISOString(),
+        recipes: docLists.flat(),
+      };
+
+      holoArchiveLegacyCache = {
+        data: payload,
+        expiresAt: Date.now() + HOLOARCHIVE_TTL_MS,
+        lastRefreshAt: Date.now(),
+      };
+
+      res.setHeader('Cache-Control', forceRefresh ? 'no-store' : 'public, max-age=600');
+      sendCompressedJson(req, res, payload);
+    } catch (err) {
+      console.error('Failed to load older HoloArchive recipes:', err);
+      if (holoArchiveLegacyCache) {
+        sendCompressedJson(req, res, holoArchiveLegacyCache.data);
+        return;
+      }
+      res.status(502).json({
+        error: 'Could not load older HoloArchive decklist images right now.',
+      });
+    }
+  });
+
+  // Strictly allowlisted Google Docs decklist image proxy (bypasses CORP: same-site)
+  const legacyImgCache = new Map<string, { buf: Buffer; contentType: string }>();
+  app.get('/api/holoarchive-image', async (req, res) => {
+    const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
+    const isCompact = req.query.compact === '1';
+
+    if (
+      !rawUrl.startsWith('https://docs.google.com/docs-images-rt/') ||
+      rawUrl.length > 500 ||
+      !/^https:\/\/docs\.google\.com\/docs-images-rt\/[A-Za-z0-9_=?&.%-]+$/.test(rawUrl)
+    ) {
+      res.status(400).json({ error: 'Invalid HoloArchive image URL.' });
+      return;
+    }
+
+    const cacheKey = `${isCompact ? 'c' : 'f'}:${rawUrl}`;
+    const hit = legacyImgCache.get(cacheKey);
+    if (hit) {
+      res.setHeader('Content-Type', hit.contentType);
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.send(hit.buf);
+      return;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 15000);
+    try {
+      const upstream = await fetch(rawUrl, {
+        signal: controller.signal,
+        headers: { 'User-Agent': DECK_LOG_USER_AGENT },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).json({ error: 'Image unavailable.' });
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || 'image/png';
+      if (!contentType.startsWith('image/')) {
+        res.status(415).json({ error: 'Upstream response is not an image.' });
+        return;
+      }
+      const rawBuf = Buffer.from(await upstream.arrayBuffer());
+      if (rawBuf.length === 0 || rawBuf.length > 10 * 1024 * 1024) {
+        res.status(413).json({ error: 'Image size out of bounds.' });
+        return;
+      }
+
+      let outBuf = rawBuf;
+      let outType = contentType;
+      if (isCompact) {
+        try {
+          const webp = await sharp(rawBuf, { limitInputPixels: 25_000_000 })
+            .resize({ width: 420, withoutEnlargement: true })
+            .webp({ quality: 62, effort: 3 })
+            .toBuffer();
+          if (webp.length < rawBuf.length) {
+            outBuf = webp;
+            outType = 'image/webp';
+          }
+        } catch {
+          // Serve original image if resize fails
+        }
+      }
+
+      if (legacyImgCache.size >= 250) {
+        const oldest = legacyImgCache.keys().next().value;
+        if (oldest) legacyImgCache.delete(oldest);
+      }
+      legacyImgCache.set(cacheKey, { buf: outBuf, contentType: outType });
+
+      res.setHeader('Content-Type', outType);
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.send(outBuf);
+    } catch {
+      if (!res.headersSent) {
+        res.status(502).json({ error: 'Failed to load HoloArchive image.' });
+      }
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
   // Strictly allowlisted card image proxy for offline CacheStorage, ultra-compression & downloads
   const ALLOWED_IMAGE_PREFIXES = [`${ASSETS_BASE}/img/`, `${ASSETS_BASE}/img_en/`];
   const MAX_UPSTREAM_IMAGE_BYTES = 10 * 1024 * 1024;

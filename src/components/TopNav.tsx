@@ -12,10 +12,47 @@ import {
   Store,
   type LucideIcon,
 } from 'lucide-react';
+import { useCurrency, type ActionEditionMode } from '../context/CurrencyContext';
 import { useImageCache } from '../context/ImageCacheContext';
 import type { ActiveTab, AuthUserInfo, ExchangeRates, ListingOwnerRole } from '../types';
 import { CurrencySelector } from './CurrencySelector';
 import { RoleBadge } from './RoleBadge';
+
+function ActionEditionSelector() {
+  const { actionEdition, setActionEdition } = useCurrency();
+  const options: Array<{ id: ActionEditionMode; label: string; title: string }> = [
+    { id: 'mix', label: 'Mix Mode', title: 'Default: show both JP & EN cards with your saved display currencies' },
+    { id: 'JP', label: 'JP', title: 'JP Mode: show JP cards (defaults to JPY with IDR subtitle, customizable)' },
+    { id: 'EN', label: 'EN', title: 'EN Mode: show EN cards (defaults to USD with IDR subtitle, customizable)' },
+  ];
+
+  return (
+    <div
+      role="group"
+      aria-label="Global edition mode selector"
+      className="inline-flex items-center rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-0.5 text-xs"
+    >
+      {options.map((opt) => {
+        const isActive = actionEdition === opt.id;
+        return (
+          <button
+            key={opt.id}
+            type="button"
+            title={opt.title}
+            onClick={() => setActionEdition(opt.id)}
+            className={`rounded-md px-2 py-1 font-mono font-semibold transition-colors cursor-pointer ${
+              isActive
+                ? 'bg-sky-600 text-white shadow-xs'
+                : 'text-slate-600 dark:text-slate-400 hover:text-slate-950 dark:hover:text-white'
+            }`}
+          >
+            {opt.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
 
 interface TopNavProps {
   activeTab: ActiveTab;
@@ -111,8 +148,9 @@ export function TopNav({
             })}
           </nav>
 
-          {/* Zone 3: Currency Picker + Image Mode Toggle + Account & Rates Drawer */}
+          {/* Zone 3: Currency Picker + Action Edition + Image Mode Toggle + Account & Rates Drawer */}
           <div className="flex items-center gap-2 shrink-0">
+            <ActionEditionSelector />
             <CurrencySelector variant="topnav" align="right" />
 
             <button

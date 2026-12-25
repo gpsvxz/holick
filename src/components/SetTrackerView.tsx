@@ -49,6 +49,7 @@ interface SetSummary {
   pct: number;
   missingCostIdr: number;
   ownedValueIdr: number;
+  packVariant?: CardVariant | null;
 }
 
 export function SetTrackerView({
@@ -64,8 +65,10 @@ export function SetTrackerView({
   onToggleWishlist,
   onWishlistAllMissing,
 }: SetTrackerViewProps) {
-  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const { prefs: currencyPrefs, orderedCurrencies, actionEdition } = useCurrency();
   const [editionScope, setEditionScope] = useState<'all' | 'JP' | 'EN'>('all');
+  const effectiveEditionScope: 'all' | 'JP' | 'EN' =
+    actionEdition === 'mix' ? editionScope : actionEdition;
   const [noAltArtOnly, setNoAltArtOnly] = useState(false);
   const [checklistFilter, setChecklistFilter] = useState<'all' | 'missing' | 'owned'>('all');
   const [setSearch, setSetSearch] = useState('');
@@ -81,24 +84,26 @@ export function SetTrackerView({
 
   const preferredEditionFor = useCallback(
     (variant: CardVariant): CardEdition => {
-      if (editionScope === 'JP' || editionScope === 'EN') return editionScope;
+      if (effectiveEditionScope === 'JP' || effectiveEditionScope === 'EN') {
+        return effectiveEditionScope;
+      }
       const pref: CardEdition = preferredLang === 'en' ? 'EN' : 'JP';
       if (isVariantAvailableInEdition(variant, pref)) return pref;
       const alt: CardEdition = pref === 'JP' ? 'EN' : 'JP';
       return isVariantAvailableInEdition(variant, alt) ? alt : pref;
     },
-    [editionScope, preferredLang]
+    [effectiveEditionScope, preferredLang]
   );
 
   const isOwnedInScope = useCallback(
     (variantId: string): number => {
       const info = ownedCountsByVariant.get(variantId);
       if (!info) return 0;
-      if (editionScope === 'JP') return info.jp;
-      if (editionScope === 'EN') return info.en;
+      if (effectiveEditionScope === 'JP') return info.jp;
+      if (effectiveEditionScope === 'EN') return info.en;
       return info.total;
     },
-    [ownedCountsByVariant, editionScope]
+    [ownedCountsByVariant, effectiveEditionScope]
   );
 
   // Group variants per set respecting editionScope & noAltArtOnly
@@ -109,13 +114,13 @@ export function SetTrackerView({
       if (noAltArtOnly && v.artIndex !== 0) continue;
 
       const { hasJp, hasEn } = getVariantAvailability(v);
-      if (editionScope === 'JP' && !hasJp) continue;
-      if (editionScope === 'EN' && !hasEn) continue;
+      if (effectiveEditionScope === 'JP' && !hasJp) continue;
+      if (effectiveEditionScope === 'EN' && !hasEn) continue;
 
       const codes = new Set<string>([v.setCode]);
-      if (editionScope === 'JP') {
+      if (effectiveEditionScope === 'JP') {
         for (const c of v.setsJp) codes.add(c);
-      } else if (editionScope === 'EN') {
+      } else if (effectiveEditionScope === 'EN') {
         for (const c of v.setsEn) codes.add(c);
       } else {
         for (const c of v.setsJp) codes.add(c);
@@ -135,6 +140,7 @@ export function SetTrackerView({
 
     for (const [code, setVars] of grouped.entries()) {
       const product = productMap.get(code) || null;
+      if (!product) continue; // Exclude non-product set codes
       if (q) {
         const hay = `${code} ${product?.nameEn || ''} ${product?.shortNameEn || ''} ${product?.nameJp || ''}`.toLowerCase();
         if (!hay.includes(q)) continue;
@@ -146,8 +152,8 @@ export function SetTrackerView({
 
       for (const v of setVars) {
         const ed: CardEdition =
-          editionScope === 'JP' || editionScope === 'EN'
-            ? editionScope
+          effectiveEditionScope === 'JP' || effectiveEditionScope === 'EN'
+            ? effectiveEditionScope
             : preferredLang === 'en'
             ? 'EN'
             : 'JP';
@@ -164,6 +170,7 @@ export function SetTrackerView({
       const sortedVars = [...setVars].sort(compareCardsByNumberThenRarity);
       const totalCount = sortedVars.length;
       const pct = totalCount > 0 ? (ownedCount / totalCount) * 100 : 0;
+      const packVariant = sortedVars.find((v) => v.imgJp || v.imgEn) || sortedVars[0] || null;
 
       list.push({
         code,
@@ -174,18 +181,14 @@ export function SetTrackerView({
         pct,
         missingCostIdr,
         ownedValueIdr,
+        packVariant,
       });
     }
 
-    // Keep official product order first, then alphabetical for any unmatched set codes
-    const productOrder = new Map<string, number>();
-    products.forEach((p, idx) => productOrder.set(p.code, idx));
-
     list.sort((a, b) => {
-      const oa = productOrder.get(a.code) ?? Number.MAX_SAFE_INTEGER;
-      const ob = productOrder.get(b.code) ?? Number.MAX_SAFE_INTEGER;
-      if (oa !== ob) return oa - ob;
-      return a.code.localeCompare(b.code);
+      const nameA = (a.product?.nameEn || a.product?.shortNameEn || a.code).toLowerCase();
+      const nameB = (b.product?.nameEn || b.product?.shortNameEn || b.code).toLowerCase();
+      return nameA.localeCompare(nameB);
     });
 
     return list;
@@ -193,7 +196,7 @@ export function SetTrackerView({
     variants,
     products,
     productMap,
-    editionScope,
+    effectiveEditionScope,
     noAltArtOnly,
     setSearch,
     isOwnedInScope,
@@ -215,8 +218,8 @@ export function SetTrackerView({
     for (const v of variants) {
       if (noAltArtOnly && v.artIndex !== 0) continue;
       const { hasJp, hasEn } = getVariantAvailability(v);
-      if (editionScope === 'JP' && !hasJp) continue;
-      if (editionScope === 'EN' && !hasEn) continue;
+      if (effectiveEditionScope === 'JP' && !hasJp) continue;
+      if (effectiveEditionScope === 'EN' && !hasEn) continue;
       if (seen.has(v.id)) continue;
       seen.add(v.id);
       total += 1;
@@ -234,7 +237,7 @@ export function SetTrackerView({
       pct: total > 0 ? (owned / total) * 100 : 0,
       missingIdr,
     };
-  }, [variants, noAltArtOnly, editionScope, preferredEditionFor, isOwnedInScope, rates]);
+  }, [variants, noAltArtOnly, effectiveEditionScope, preferredEditionFor, isOwnedInScope, rates]);
 
   const visibleSetVariants = useMemo(() => {
     if (!activeSet) return [];
@@ -320,9 +323,15 @@ export function SetTrackerView({
                 <button
                   key={ed}
                   type="button"
+                  disabled={actionEdition !== 'mix'}
+                  title={
+                    actionEdition !== 'mix'
+                      ? `Locked to ${actionEdition} Mode`
+                      : undefined
+                  }
                   onClick={() => setEditionScope(ed)}
-                  className={`rounded-md px-2.5 py-1 font-mono font-semibold transition-colors cursor-pointer ${
-                    editionScope === ed
+                  className={`rounded-md px-2.5 py-1 font-mono font-semibold transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                    effectiveEditionScope === ed
                       ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
                   }`}
@@ -370,23 +379,33 @@ export function SetTrackerView({
                     : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] hover:border-slate-300 dark:hover:border-slate-700'
                 }`}
               >
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono text-xs font-bold text-slate-950 dark:text-white">
-                      {set.code}
-                    </span>
-                    <span
-                      className={`font-mono text-xs font-bold tabular-nums ${
-                        isComplete
-                          ? 'text-emerald-600 dark:text-emerald-400'
-                          : 'text-sky-600 dark:text-sky-400'
-                      }`}
-                    >
-                      {set.pct.toFixed(0)}%
-                    </span>
-                  </div>
-                  <div className="mt-0.5 truncate text-xs font-medium text-slate-600 dark:text-slate-300">
-                    {set.product?.shortNameEn || set.product?.nameEn || set.code}
+                <div className="flex items-start gap-3">
+                  {set.packVariant ? (
+                    <CardImage
+                      variant={set.packVariant}
+                      preferredLang={preferredLang}
+                      compact
+                      className="h-12 w-8 rounded-[3px] border border-slate-200 dark:border-slate-700 object-cover shrink-0 shadow-xs"
+                    />
+                  ) : null}
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono text-xs font-bold text-slate-950 dark:text-white">
+                        {set.code}
+                      </span>
+                      <span
+                        className={`font-mono text-xs font-bold tabular-nums ${
+                          isComplete
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-sky-600 dark:text-sky-400'
+                        }`}
+                      >
+                        {set.pct.toFixed(0)}%
+                      </span>
+                    </div>
+                    <div className="mt-0.5 line-clamp-2 text-xs font-medium text-slate-600 dark:text-slate-300">
+                      {set.product?.nameEn || set.product?.shortNameEn || set.code}
+                    </div>
                   </div>
                 </div>
 

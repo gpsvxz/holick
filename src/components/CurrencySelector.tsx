@@ -17,6 +17,7 @@ export function CurrencySelector({
   const {
     prefs,
     orderedCurrencies,
+    actionEdition,
     setPrimaryCurrency,
     toggleCurrencyVisibility,
     selectOnlyCurrency,
@@ -90,7 +91,9 @@ export function CurrencySelector({
               Display Currencies
             </div>
             <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-              Choose which currencies appear on the page.
+              {actionEdition !== 'mix'
+                ? `Customizing prices for ${actionEdition} Mode. Switching back to Mix Mode restores your default selection.`
+                : 'Choose which currencies appear on the page.'}
             </p>
           </div>
 

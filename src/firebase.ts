@@ -1,17 +1,48 @@
 import { initializeApp } from 'firebase/app';
 import { GoogleAuthProvider, getAuth } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  getDocFromServer,
+  getFirestore,
+  initializeFirestore,
+  type Firestore,
+} from 'firebase/firestore';
 import firebaseConfigJson from '@/firebase-applet-config.json';
+
+function isValidFirebaseConfig(candidate: unknown): candidate is typeof firebaseConfigJson {
+  if (!candidate || typeof candidate !== 'object') return false;
+  const c = candidate as Record<string, unknown>;
+  return (
+    typeof c.projectId === 'string' &&
+    c.projectId.trim().length > 0 &&
+    typeof c.apiKey === 'string' &&
+    c.apiKey.trim().length > 0 &&
+    typeof c.appId === 'string' &&
+    c.appId.trim().length > 0
+  );
+}
 
 let firebaseConfig = firebaseConfigJson;
 try {
-  const customEnv = (import.meta as any).env?.VITE_FIREBASE_CONFIG;
+  const customEnv = (import.meta as { env?: { VITE_FIREBASE_CONFIG?: string } }).env
+    ?.VITE_FIREBASE_CONFIG;
   if (customEnv) {
-    firebaseConfig = JSON.parse(customEnv);
-  } else {
-    const localCustom = localStorage.getItem('holick_custom_firebase_config');
+    const parsed = JSON.parse(customEnv);
+    if (isValidFirebaseConfig(parsed)) {
+      firebaseConfig = parsed;
+    } else {
+      console.warn('VITE_FIREBASE_CONFIG is missing required fields; using default config.');
+    }
+  } else if (typeof window !== 'undefined') {
+    const localCustom = window.localStorage.getItem('holick_custom_firebase_config');
     if (localCustom) {
-      firebaseConfig = JSON.parse(localCustom);
+      const parsed = JSON.parse(localCustom);
+      if (isValidFirebaseConfig(parsed)) {
+        firebaseConfig = parsed;
+      } else {
+        window.localStorage.removeItem('holick_custom_firebase_config');
+        console.warn('Cleared invalid custom Firebase config; using default config.');
+      }
     }
   }
 } catch (e) {
@@ -27,7 +58,26 @@ const databaseId =
 export const FIREBASE_DATABASE_ID = databaseId;
 
 const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, databaseId);
+
+function createFirestoreInstance(): Firestore {
+  try {
+    return initializeFirestore(
+      app,
+      {
+        // Force HTTP long-polling so WebChannel streaming cannot stall for 10s
+        // behind proxied networks, preview iframes, or Capacitor WebViews.
+        experimentalForceLongPolling: true,
+        experimentalLongPollingOptions: { timeoutSeconds: 20 },
+        ignoreUndefinedProperties: true,
+      },
+      databaseId
+    );
+  } catch {
+    return getFirestore(app, databaseId);
+  }
+}
+
+export const db = createFirestoreInstance();
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -90,10 +140,13 @@ export function toSafeDocId(raw: string): string {
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
-    // Non-blocking connection check
+    // Non-blocking connection check; permission-denied proves server reachability.
     if (error instanceof Error && error.message.includes('the client is offline')) {
       console.warn('Firestore is operating offline or awaiting initial connection.');
     }
@@ -101,4 +154,3 @@ async function testConnection() {
 }
 
 testConnection().catch(() => {});
-

@@ -299,11 +299,13 @@ export function TradeBoardView({
   onToggleInterest,
   onSelectCard,
 }: TradeBoardViewProps) {
-  const { prefs: currencyPrefs } = useCurrency();
+  const { prefs: currencyPrefs, actionEdition } = useCurrency();
   const [accountScope, setAccountScope] = useState<'ALL' | 'MINE' | 'OTHERS' | 'CLOSED'>('ALL');
   const [filterType, setFilterType] = useState<'ALL' | TradeType>('ALL');
   const [paymentFilter, setPaymentFilter] = useState<'ALL' | PaymentMethod>('ALL');
   const [editionFilter, setEditionFilter] = useState<'ALL' | CardEdition>('ALL');
+  const effectiveEditionFilter: 'ALL' | CardEdition =
+    actionEdition === 'mix' ? editionFilter : actionEdition;
   const [matchFilter, setMatchFilter] = useState<'ALL' | 'WISHLIST_HITS' | 'BUYER_HITS'>('ALL');
   const [surplusExpanded, setSurplusExpanded] = useState(false);
   const [composerOpen, setComposerOpen] = useState(false);
@@ -951,7 +953,7 @@ export function TradeBoardView({
         const methods = l.paymentMethods?.length ? l.paymentMethods : (['COD'] as PaymentMethod[]);
         if (!methods.includes(paymentFilter)) return false;
       }
-      if (editionFilter !== 'ALL' && l.edition !== editionFilter) return false;
+      if (effectiveEditionFilter !== 'ALL' && l.edition !== effectiveEditionFilter) return false;
       if (accountScope !== 'CLOSED' && matchFilter !== 'ALL') {
         if (isMine) return false;
         const m = listingMatchMap.get(l.id);
@@ -972,7 +974,7 @@ export function TradeBoardView({
     guestOwnerId,
     filterType,
     paymentFilter,
-    editionFilter,
+    effectiveEditionFilter,
     matchFilter,
     listingMatchMap,
   ]);
@@ -2976,9 +2978,15 @@ export function TradeBoardView({
             <button
               key={ed}
               type="button"
+              disabled={actionEdition !== 'mix'}
+              title={
+                actionEdition !== 'mix'
+                  ? `Locked to ${actionEdition} Mode`
+                  : undefined
+              }
               onClick={() => setEditionFilter(ed)}
-              className={`rounded-md px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
-                editionFilter === ed
+              className={`rounded-md px-2.5 py-1.5 font-medium whitespace-nowrap shrink-0 transition-colors disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                effectiveEditionFilter === ed
                   ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
                   : 'text-slate-500 dark:text-slate-400'
               }`}

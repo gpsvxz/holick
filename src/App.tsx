@@ -7,6 +7,7 @@ import { OverviewView } from './components/OverviewView';
 import { OfflineIndicator } from './components/PWAControls';
 import { StorageWarningModal } from './components/StorageWarningModal';
 import { TopNav } from './components/TopNav';
+import { useCurrency } from './context/CurrencyContext';
 import { useImageCache } from './context/ImageCacheContext';
 import { ADMIN_BOOTSTRAP_EMAIL } from './firebase';
 import { useHoloStore, type CollectionSnapshot } from './store/useHoloStore';
@@ -96,6 +97,9 @@ function readInitialUrlRoute(): { tab: ActiveTab; listingId: string | null } {
 
 export default function App() {
   const store = useHoloStore();
+  const { actionEdition } = useCurrency();
+  const effectivePreferredLang: 'jp' | 'en' =
+    actionEdition === 'JP' ? 'jp' : actionEdition === 'EN' ? 'en' : store.preferredLang;
   const {
     connectionInfo,
     imageLoadMode,
@@ -766,7 +770,7 @@ export default function App() {
                 portfolio={store.portfolio}
                 folders={store.folders}
                 rates={store.rates}
-                preferredLang={store.preferredLang}
+                preferredLang={effectivePreferredLang}
                 theme={store.theme}
                 onSelectCard={setSelectedVariant}
                 onQuickAdd={handleQuickAdd}
@@ -784,7 +788,7 @@ export default function App() {
                   variants={store.variants}
                   products={store.products}
                   rates={store.rates}
-                  preferredLang={store.preferredLang}
+                  preferredLang={effectivePreferredLang}
                   ownedVariantIds={store.ownedVariantIds}
                   wishlistVariantIds={store.wishlistVariantIds}
                   ownedCountsByVariant={store.ownedCountsByVariant}
@@ -833,7 +837,7 @@ export default function App() {
                   variants={store.variants}
                   variantMap={store.variantMap}
                   rates={store.rates}
-                  preferredLang={store.preferredLang}
+                  preferredLang={effectivePreferredLang}
                   theme={store.theme}
                   onSelectCard={setSelectedVariant}
                   onRunUndoableBatch={runUndoableBatch}
@@ -984,7 +988,7 @@ export default function App() {
                   variantMap={store.variantMap}
                   ownedVariantIds={store.ownedVariantIds}
                   rates={store.rates}
-                  preferredLang={store.preferredLang}
+                  preferredLang={effectivePreferredLang}
                   onSelectCard={setSelectedVariant}
                   onRunUndoableBatch={runUndoableBatch}
                   onUpsertWishlistCards={(entries) => {
@@ -1037,7 +1041,7 @@ export default function App() {
                   folders={store.folders}
                   wishlist={store.wishlist}
                   rates={store.rates}
-                  preferredLang={store.preferredLang}
+                  preferredLang={effectivePreferredLang}
                   highlightedListingId={highlightedListingId}
                   onClearHighlight={handleClearHighlight}
                   onSignIn={requestSignInWithNotice}
@@ -1097,6 +1101,42 @@ export default function App() {
                   onNavigateTab={setActiveTab}
                   onOpenRates={() => setRatesOpen(true)}
                   onOpenImageSettings={openNetworkModal}
+                  variants={store.variants}
+                  portfolio={store.portfolio}
+                  folders={store.folders}
+                  rates={store.rates}
+                  preferredLang={effectivePreferredLang}
+                  onSelectCard={setSelectedVariant}
+                  onImportToPortfolio={(entries) => {
+                    runUndoable(
+                      `Added ${entries.length} card entries from HoloArchive Deck`,
+                      () => store.bulkAddPortfolio(entries)
+                    );
+                    setActiveTab('portfolio');
+                  }}
+                  onImportAsWishlist={(entries, folderId, newFolderName) => {
+                    const totalQty = entries.reduce((s, e) => s + e.quantity, 0);
+                    runUndoable(
+                      `Wishlisted ${totalQty} cards from HoloArchive Deck`,
+                      () => {
+                        if (folderId === null) {
+                          store.upsertWishlistCards(entries, {
+                            name: newFolderName || 'HoloArchive Deck',
+                            isPile: false,
+                          });
+                        } else {
+                          store.upsertWishlistCards(
+                            entries.map((e) => ({
+                              ...e,
+                              folderId,
+                            }))
+                          );
+                        }
+                      }
+                    );
+                    setActiveTab('portfolio');
+                  }}
+                  onShowToast={showToast}
                 />
               )}
 
@@ -1281,7 +1321,7 @@ export default function App() {
             wishlistItems={selectedWishlistItems}
             productMap={store.productMap}
             rates={store.rates}
-            preferredLang={store.preferredLang}
+            preferredLang={effectivePreferredLang}
             theme={store.theme}
             onClose={() => setSelectedVariant(null)}
             onSelectVariant={setSelectedVariant}
@@ -1331,7 +1371,7 @@ export default function App() {
             variants={store.variants}
             folders={store.folders}
             rates={store.rates}
-            preferredLang={store.preferredLang}
+            preferredLang={effectivePreferredLang}
             onImportToPortfolio={(entries) => {
               runUndoable(`Imported ${entries.length} card entries into Portfolio`, () =>
                 store.bulkAddPortfolio(entries)

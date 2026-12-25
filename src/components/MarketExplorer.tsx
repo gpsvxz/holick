@@ -111,7 +111,7 @@ export function MarketExplorer({
   onToggleWishlist,
   onWishlistAllMissing,
 }: MarketExplorerProps) {
-  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const { prefs: currencyPrefs, orderedCurrencies, actionEdition } = useCurrency();
   const [explorerTab, setExplorerTab] = useState<'catalog' | 'sets'>('catalog');
   const [query, setQuery] = useState(initialQuery);
   const [setCode, setSetCode] = useState(initialSet);
@@ -130,31 +130,50 @@ export function MarketExplorer({
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [visibleCount, setVisibleCount] = useState(PAGE_SIZE);
 
+  // Global edition mode overrides local edition/market filters across Market
+  const effectiveEditionAvail =
+    actionEdition === 'JP' ? 'jp' : actionEdition === 'EN' ? 'en' : editionAvail;
+  const effectiveMarketFilter =
+    actionEdition === 'JP'
+      ? marketFilter === 'us' || marketFilter === 'both'
+        ? 'jp'
+        : marketFilter
+      : actionEdition === 'EN'
+        ? marketFilter === 'jp' || marketFilter === 'both'
+          ? 'us'
+          : marketFilter
+        : marketFilter;
+
   // Active price highlight: highlights both JP & EN when either "Both" filter is active,
   // or dims the opposite market currency when JP or EN is active.
   const activePriceHighlight: 'jp' | 'en' | 'both' =
-    editionAvail === 'both' || marketFilter === 'both'
-      ? 'both'
-      : editionAvail === 'en' ||
-          editionAvail === 'en-only' ||
-          editionAvail === 'unreleased-jp' ||
-          marketFilter === 'us' ||
-          sortBy === 'en-price-desc' ||
-          sortBy === 'en-price-asc'
+    actionEdition === 'JP'
+      ? 'jp'
+      : actionEdition === 'EN'
         ? 'en'
-        : editionAvail === 'jp' ||
-            editionAvail === 'jp-only' ||
-            editionAvail === 'unreleased-en' ||
-            marketFilter === 'jp' ||
-            sortBy === 'jp-price-desc' ||
-            sortBy === 'jp-price-asc'
-          ? 'jp'
-          : preferredLang;
+        : editionAvail === 'both' || marketFilter === 'both'
+          ? 'both'
+          : editionAvail === 'en' ||
+              editionAvail === 'en-only' ||
+              editionAvail === 'unreleased-jp' ||
+              marketFilter === 'us' ||
+              sortBy === 'en-price-desc' ||
+              sortBy === 'en-price-asc'
+            ? 'en'
+            : editionAvail === 'jp' ||
+                editionAvail === 'jp-only' ||
+                editionAvail === 'unreleased-en' ||
+                marketFilter === 'jp' ||
+                sortBy === 'jp-price-desc' ||
+                sortBy === 'jp-price-asc'
+              ? 'jp'
+              : preferredLang;
 
   const highlightJp = activePriceHighlight === 'jp' || activePriceHighlight === 'both';
   const highlightEn = activePriceHighlight === 'en' || activePriceHighlight === 'both';
 
   const resolveCardActionEdition = (variant: CardVariant): CardEdition => {
+    if (actionEdition === 'JP' || actionEdition === 'EN') return actionEdition;
     if (activePriceHighlight === 'jp') return 'JP';
     if (activePriceHighlight === 'en') return 'EN';
     const pref: CardEdition = preferredLang === 'en' ? 'EN' : 'JP';
@@ -233,28 +252,52 @@ export function MarketExplorer({
 
         if (color !== 'all' && !variant.colors.includes(color)) return false;
 
-        if (editionAvail !== 'all') {
+        if (effectiveEditionAvail !== 'all') {
           const { hasJp, hasEn } = getVariantAvailability(variant);
-          if (editionAvail === 'jp' && !hasJp) return false;
-          if (editionAvail === 'en' && !hasEn) return false;
-          if (editionAvail === 'both' && !(hasJp && hasEn)) return false;
-          if (editionAvail === 'jp-only' && !(hasJp && !hasEn)) return false;
-          if (editionAvail === 'en-only' && !(hasEn && !hasJp)) return false;
-          if (editionAvail === 'unreleased' && hasJp && hasEn) return false;
-          if (editionAvail === 'unreleased-en' && !(hasJp && !hasEn)) return false;
-          if (editionAvail === 'unreleased-jp' && !(hasEn && !hasJp)) return false;
+          if (effectiveEditionAvail === 'jp' && !hasJp) return false;
+          if (effectiveEditionAvail === 'en' && !hasEn) return false;
+          if (effectiveEditionAvail === 'both' && !(hasJp && hasEn)) return false;
+          if (effectiveEditionAvail === 'jp-only' && !(hasJp && !hasEn)) return false;
+          if (effectiveEditionAvail === 'en-only' && !(hasEn && !hasJp)) return false;
+          if (effectiveEditionAvail === 'unreleased' && hasJp && hasEn) return false;
+          if (effectiveEditionAvail === 'unreleased-en' && !(hasJp && !hasEn)) return false;
+          if (effectiveEditionAvail === 'unreleased-jp' && !(hasEn && !hasJp)) return false;
         }
 
-        if (marketFilter === 'priced' && prices.primaryIdr === null) return false;
-        if (marketFilter === 'jp' && prices.jpIdr === null) return false;
-        if (marketFilter === 'us' && prices.usIdr === null) return false;
-        if (marketFilter === 'both' && (prices.jpIdr === null || prices.usIdr === null)) {
+        if (effectiveMarketFilter === 'priced') {
+          const checkPrice =
+            actionEdition === 'JP'
+              ? prices.jpIdr
+              : actionEdition === 'EN'
+                ? prices.usIdr
+                : prices.primaryIdr;
+          if (checkPrice === null) return false;
+        }
+        if (effectiveMarketFilter === 'jp' && prices.jpIdr === null) return false;
+        if (effectiveMarketFilter === 'us' && prices.usIdr === null) return false;
+        if (effectiveMarketFilter === 'both' && (prices.jpIdr === null || prices.usIdr === null)) {
           return false;
         }
 
-        if (ownership === 'owned' && !ownedVariantIds.has(variant.id)) return false;
-        if (ownership === 'not-owned' && ownedVariantIds.has(variant.id)) return false;
-        if (ownership === 'wishlisted' && !wishlistVariantIds.has(variant.id)) return false;
+        if (ownership !== 'all') {
+          const oInfo = ownedCountsByVariant.get(variant.id);
+          const wInfo = wishlistCountsByVariant.get(variant.id);
+          const isOwnedInMode =
+            actionEdition === 'JP'
+              ? (oInfo?.jp ?? 0) > 0
+              : actionEdition === 'EN'
+                ? (oInfo?.en ?? 0) > 0
+                : ownedVariantIds.has(variant.id);
+          const isWishInMode =
+            actionEdition === 'JP'
+              ? (wInfo?.jp ?? 0) > 0
+              : actionEdition === 'EN'
+                ? (wInfo?.en ?? 0) > 0
+                : wishlistVariantIds.has(variant.id);
+          if (ownership === 'owned' && !isOwnedInMode) return false;
+          if (ownership === 'not-owned' && isOwnedInMode) return false;
+          if (ownership === 'wishlisted' && !isWishInMode) return false;
+        }
 
         if (q) {
           const hay = `${variant.nameEn} ${variant.nameJp} ${variant.cardNumber} ${variant.rarity} ${variant.setCode} ${variant.illustrator} ${variant.tags.join(' ')}`.toLowerCase();
@@ -329,12 +372,17 @@ export function MarketExplorer({
     supportCategory,
     color,
     editionAvail,
+    effectiveEditionAvail,
     marketFilter,
+    effectiveMarketFilter,
+    actionEdition,
     ownership,
     sortBy,
     activePriceHighlight,
     ownedVariantIds,
     wishlistVariantIds,
+    ownedCountsByVariant,
+    wishlistCountsByVariant,
   ]);
 
   const visibleItems = filtered.slice(0, visibleCount);
@@ -514,9 +562,16 @@ export function MarketExplorer({
           className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-sky-500 focus:outline-none max-w-[200px]"
         >
           <option value="all">All Sets ({products.length})</option>
-          {products.map((p) => (
+          {useMemo(() => {
+            const sorted = [...products].sort((a, b) => {
+              const nameA = (a.nameEn || a.shortNameEn || a.code).toLowerCase();
+              const nameB = (b.nameEn || b.shortNameEn || b.code).toLowerCase();
+              return nameA.localeCompare(nameB);
+            });
+            return sorted;
+          }, [products]).map((p) => (
             <option key={p.code} value={p.code}>
-              {p.code} — {p.shortNameEn}
+              {p.code} — {p.shortNameEn || p.nameEn}
             </option>
           ))}
         </select>
@@ -614,7 +669,13 @@ export function MarketExplorer({
 
         <select
           aria-label="Filter by JP or EN card release"
-          value={editionAvail}
+          value={effectiveEditionAvail}
+          disabled={actionEdition !== 'mix'}
+          title={
+            actionEdition !== 'mix'
+              ? `Locked to ${actionEdition} cards by global ${actionEdition} Mode`
+              : undefined
+          }
           onChange={(e) => {
             const nextVal = e.target.value as typeof editionAvail;
             setEditionAvail(nextVal);
@@ -633,7 +694,7 @@ export function MarketExplorer({
             }
             setVisibleCount(PAGE_SIZE);
           }}
-          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-sky-500 focus:outline-none"
+          className="rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-slate-200 focus:border-sky-500 focus:outline-none disabled:opacity-60 disabled:cursor-not-allowed"
         >
           <option value="all">All Editions (JP &amp; EN)</option>
           <option value="jp">JP Cards (incl. Both)</option>
@@ -648,7 +709,7 @@ export function MarketExplorer({
 
         <select
           aria-label="Filter by market data"
-          value={marketFilter}
+          value={effectiveMarketFilter}
           onChange={(e) => {
             const nextVal = e.target.value as typeof marketFilter;
             setMarketFilter(nextVal);
@@ -665,9 +726,9 @@ export function MarketExplorer({
         >
           <option value="priced">Priced Only</option>
           <option value="all">All Variants (incl. Unpriced)</option>
-          <option value="jp">JP Yuyu-tei Priced</option>
-          <option value="us">US TCGplayer Priced</option>
-          <option value="both">Both JP & US Priced</option>
+          {actionEdition !== 'EN' && <option value="jp">JP Yuyu-tei Priced</option>}
+          {actionEdition !== 'JP' && <option value="us">US TCGplayer Priced</option>}
+          {actionEdition === 'mix' && <option value="both">Both JP & US Priced</option>}
         </select>
 
         <select
@@ -907,7 +968,8 @@ export function MarketExplorer({
                         <div className="text-[9px] font-sans font-semibold uppercase tracking-wider leading-none text-emerald-600/85 dark:text-emerald-400/85">
                           Owned
                         </div>
-                        <div className="grid grid-cols-2 gap-1">
+                        <div className={`grid ${actionEdition === 'mix' ? 'grid-cols-2' : 'grid-cols-1'} gap-1`}>
+                          {actionEdition !== 'EN' && (
                           <div
                             title={
                               canAddJp
@@ -964,7 +1026,9 @@ export function MarketExplorer({
                               </button>
                             </div>
                           </div>
+                          )}
 
+                          {actionEdition !== 'JP' && (
                           <div
                             title={
                               canAddEn
@@ -1021,6 +1085,7 @@ export function MarketExplorer({
                               </button>
                             </div>
                           </div>
+                          )}
                         </div>
                       </div>
 
@@ -1029,7 +1094,8 @@ export function MarketExplorer({
                           <Heart className="h-2.5 w-2.5 fill-current" />
                           <span>Wish</span>
                         </div>
-                        <div className="grid grid-cols-2 gap-1">
+                        <div className={`grid ${actionEdition === 'mix' ? 'grid-cols-2' : 'grid-cols-1'} gap-1`}>
+                          {actionEdition !== 'EN' && (
                           <div
                             title={
                               canAddJp
@@ -1092,7 +1158,9 @@ export function MarketExplorer({
                               </button>
                             </div>
                           </div>
+                          )}
 
+                          {actionEdition !== 'JP' && (
                           <div
                             title={
                               canAddEn
@@ -1155,6 +1223,7 @@ export function MarketExplorer({
                               </button>
                             </div>
                           </div>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -1172,7 +1241,7 @@ export function MarketExplorer({
                 <th className="py-3 pl-4 pr-2">Card</th>
                 <th className="py-3 px-2">Set / Editions</th>
                 <th className="py-3 px-2 text-center">My Tally</th>
-                {currencyPrefs.visible.jpy && (
+                {actionEdition !== 'EN' && currencyPrefs.visible.jpy && (
                   <th
                     className={`py-3 px-2 text-right ${
                       highlightJp
@@ -1183,7 +1252,7 @@ export function MarketExplorer({
                     JP (Yuyu-tei)
                   </th>
                 )}
-                {currencyPrefs.visible.idr && (
+                {actionEdition !== 'EN' && currencyPrefs.visible.idr && (
                   <th
                     className={`py-3 px-2 text-right ${
                       highlightJp ? '' : 'text-slate-400 dark:text-slate-600 opacity-45'
@@ -1192,7 +1261,7 @@ export function MarketExplorer({
                     JP → IDR
                   </th>
                 )}
-                {currencyPrefs.visible.usd && (
+                {actionEdition !== 'JP' && currencyPrefs.visible.usd && (
                   <th
                     className={`py-3 px-2 text-right ${
                       highlightEn
@@ -1203,7 +1272,7 @@ export function MarketExplorer({
                     EN (TCGplayer)
                   </th>
                 )}
-                {currencyPrefs.visible.idr && (
+                {actionEdition !== 'JP' && currencyPrefs.visible.idr && (
                   <th
                     className={`py-3 px-2 text-right ${
                       highlightEn ? '' : 'text-slate-400 dark:text-slate-600 opacity-45'
@@ -1463,7 +1532,7 @@ export function MarketExplorer({
                         </div>
                       </div>
                     </td>
-                    {currencyPrefs.visible.jpy && (
+                    {actionEdition !== 'EN' && currencyPrefs.visible.jpy && (
                       <td
                         className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
                           highlightJp
@@ -1474,7 +1543,7 @@ export function MarketExplorer({
                         {formatJpy(prices.jpJpy)}
                       </td>
                     )}
-                    {currencyPrefs.visible.idr && (
+                    {actionEdition !== 'EN' && currencyPrefs.visible.idr && (
                       <td
                         className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
                           highlightJp
@@ -1485,7 +1554,7 @@ export function MarketExplorer({
                         {formatIdr(prices.jpIdr)}
                       </td>
                     )}
-                    {currencyPrefs.visible.usd && (
+                    {actionEdition !== 'JP' && currencyPrefs.visible.usd && (
                       <td
                         className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
                           highlightEn
@@ -1496,7 +1565,7 @@ export function MarketExplorer({
                         {formatUsd(prices.usUsd)}
                       </td>
                     )}
-                    {currencyPrefs.visible.idr && (
+                    {actionEdition !== 'JP' && currencyPrefs.visible.idr && (
                       <td
                         className={`py-2.5 px-2 text-right font-mono tabular-nums whitespace-nowrap ${
                           highlightEn

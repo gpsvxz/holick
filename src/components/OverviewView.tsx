@@ -149,7 +149,7 @@ export function OverviewView({
   onOpenDeckImport,
   onQuickSearch,
 }: OverviewViewProps) {
-  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const { prefs: currencyPrefs, orderedCurrencies, actionEdition } = useCurrency();
   // Real-time active portfolio valuation metrics (excludes Sold, Support Staples, and excluded folders)
   const portfolioSummary = useMemo(() => {
     let totalValueIdr = 0;
@@ -168,6 +168,7 @@ export function OverviewView({
 
     for (const item of portfolio) {
       if (excludedIds.has(item.folderId)) continue;
+      if (actionEdition !== 'mix' && item.edition !== actionEdition) continue;
       const variant = variantMap.get(item.variantId);
       if (!variant) continue;
       const p = computeVariantPrices(variant, rates, item.edition);
@@ -197,7 +198,7 @@ export function OverviewView({
       jpSubtotalIdr,
       usSubtotalIdr,
     };
-  }, [portfolio, folders, variantMap, rates]);
+  }, [portfolio, folders, variantMap, rates, actionEdition]);
 
   const [snapshots, setSnapshots] = useState<PortfolioSnapshotPoint[]>(() =>
     loadPortfolioSnapshots()
@@ -273,15 +274,15 @@ export function OverviewView({
 
   // Highest single market card overall for the KPI tile
   const topCard = useMemo(() => {
-    const jpTop = topJpCards[0];
-    const enTop = topEnCards[0];
+    const jpTop = actionEdition === 'EN' ? undefined : topJpCards[0];
+    const enTop = actionEdition === 'JP' ? undefined : topEnCards[0];
     if (!jpTop && !enTop) return null;
-    if (!jpTop) return { variant: enTop.variant, idr: enTop.prices.usIdr ?? 0 };
+    if (!jpTop) return { variant: enTop!.variant, idr: enTop!.prices.usIdr ?? 0 };
     if (!enTop) return { variant: jpTop.variant, idr: jpTop.prices.jpIdr ?? 0 };
     return (jpTop.prices.jpIdr ?? 0) >= (enTop.prices.usIdr ?? 0)
       ? { variant: jpTop.variant, idr: jpTop.prices.jpIdr ?? 0 }
       : { variant: enTop.variant, idr: enTop.prices.usIdr ?? 0 };
-  }, [topJpCards, topEnCards]);
+  }, [topJpCards, topEnCards, actionEdition]);
 
   return (
     <div className="space-y-8">
@@ -440,15 +441,30 @@ export function OverviewView({
 
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] p-5 flex flex-col justify-between">
           <div className="text-xs text-slate-500 dark:text-slate-400">
-            Live Market Index Coverage
+            {actionEdition === 'JP'
+              ? 'JP Market Coverage'
+              : actionEdition === 'EN'
+                ? 'EN Market Coverage'
+                : 'Live Market Index Coverage'}
           </div>
           <div className="mt-3 font-mono text-2xl font-bold tabular-nums text-slate-950 dark:text-white">
-            {stats ? stats.totalVariants.toLocaleString() : '—'}
+            {stats
+              ? (actionEdition === 'JP'
+                  ? stats.pricedJp
+                  : actionEdition === 'EN'
+                    ? stats.pricedUs
+                    : stats.totalVariants
+                ).toLocaleString()
+              : '—'}
           </div>
           <div className="mt-2 flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            <span>{stats ? `${stats.pricedJp.toLocaleString()} JP` : '—'}</span>
-            <span aria-hidden="true">·</span>
-            <span>{stats ? `${stats.pricedUs.toLocaleString()} EN` : '—'}</span>
+            {actionEdition !== 'EN' && (
+              <span>{stats ? `${stats.pricedJp.toLocaleString()} JP` : '—'}</span>
+            )}
+            {actionEdition === 'mix' && <span aria-hidden="true">·</span>}
+            {actionEdition !== 'JP' && (
+              <span>{stats ? `${stats.pricedUs.toLocaleString()} EN` : '—'}</span>
+            )}
           </div>
         </div>
       </section>
@@ -598,8 +614,9 @@ export function OverviewView({
       </section>
 
       {/* Top Valued Hololive OCG Cards — Separated JP & EN Leaderboards */}
-      <section className="grid grid-cols-1 lg:grid-cols-2 gap-6 items-stretch">
+      <section className={`grid grid-cols-1 ${actionEdition === 'mix' ? 'lg:grid-cols-2' : ''} gap-6 items-stretch`}>
         {/* Top Valued JP Cards */}
+        {actionEdition !== 'EN' && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
             <div>
@@ -710,8 +727,10 @@ export function OverviewView({
             </table>
           </div>
         </div>
+        )}
 
         {/* Top Valued EN Cards */}
+        {actionEdition !== 'JP' && (
         <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#111827] flex flex-col">
           <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 px-5 py-4">
             <div>
@@ -828,6 +847,7 @@ export function OverviewView({
             )}
           </div>
         </div>
+        )}
       </section>
     </div>
   );

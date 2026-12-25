@@ -433,7 +433,7 @@ export function WishlistView({
   onAcquireCopies,
   onOpenMarket,
 }: WishlistViewProps) {
-  const { prefs: currencyPrefs, orderedCurrencies } = useCurrency();
+  const { prefs: currencyPrefs, orderedCurrencies, actionEdition } = useCurrency();
   const priceCurrency = currencyPrefs.primary;
   const secondaryCurrencies = orderedCurrencies.slice(1);
   const [selectedFolderId, setSelectedFolderId] = useState<'all' | string>('all');
@@ -456,6 +456,8 @@ export function WishlistView({
   const [rarityFilter, setRarityFilter] = useState<string>('all');
   const [colorFilter, setColorFilter] = useState<string>('all');
   const [editionFilter, setEditionFilter] = useState<'all' | 'JP' | 'EN'>('all');
+  const effectiveEditionFilter: 'all' | 'JP' | 'EN' =
+    actionEdition === 'mix' ? editionFilter : actionEdition;
   const [editionAvailFilter, setEditionAvailFilter] = useState<EditionReleaseFilter>('all');
   const [marketFilter, setMarketFilter] = useState<MarketPriceFilter>('all');
   const [ownershipFilter, setOwnershipFilter] = useState<OwnershipFilter>('all');
@@ -472,6 +474,8 @@ export function WishlistView({
   const [batchQuery, setBatchQuery] = useState('');
   const [batchCat, setBatchCat] = useState<'all' | CardCategory>('all');
   const [batchEdition, setBatchEdition] = useState<CardEdition>('JP');
+  const effectiveBatchEdition: CardEdition =
+    actionEdition === 'mix' ? batchEdition : actionEdition;
   const [batchFolderId, setBatchFolderId] = useState<string>(DEFAULT_FOLDER_ID);
   const [batchQueue, setBatchQueue] = useState<Array<{ variantId: string; quantity: number }>>([]);
 
@@ -583,7 +587,7 @@ export function WishlistView({
           const effectiveFid = folderMap.has(item.folderId) ? item.folderId : DEFAULT_FOLDER_ID;
           if (effectiveFid !== selectedFolderId) return false;
         }
-        if (editionFilter !== 'all' && item.edition !== editionFilter) return false;
+        if (effectiveEditionFilter !== 'all' && item.edition !== effectiveEditionFilter) return false;
         return true;
       })
       .map((item): BaseWishlistRow | null => {
@@ -851,7 +855,7 @@ export function WishlistView({
     rarityFilter,
     noAltArtOnly,
     colorFilter,
-    editionFilter,
+    effectiveEditionFilter,
     editionAvailFilter,
     marketFilter,
     ownershipFilter,
@@ -1063,14 +1067,14 @@ export function WishlistView({
     if (batchQueue.length === 0) return;
     const validQueue = batchQueue.filter((q) => {
       const v = variantMap.get(q.variantId);
-      return Boolean(v && isVariantAvailableInEdition(v, batchEdition));
+      return Boolean(v && isVariantAvailableInEdition(v, effectiveBatchEdition));
     });
     if (validQueue.length === 0) return;
     const targetFolder = batchFolderId || DEFAULT_FOLDER_ID;
     onUpsertWishlistCards(
       validQueue.map((q) => ({
         variantId: q.variantId,
-        edition: batchEdition,
+        edition: effectiveBatchEdition,
         quantity: q.quantity,
         folderId: targetFolder,
       }))
@@ -1995,7 +1999,8 @@ export function WishlistView({
 
             <select
               aria-label="Edition"
-              value={batchEdition}
+              value={effectiveBatchEdition}
+              disabled={actionEdition !== 'mix'}
               onChange={(e) => setBatchEdition(e.target.value as CardEdition)}
               className="rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-slate-100"
             >
@@ -2007,16 +2012,16 @@ export function WishlistView({
           {batchResults.length > 0 && (
             <div className="divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800 max-h-60 overflow-y-auto">
               {batchResults.map((v) => {
-                const p = computeVariantPrices(v, rates, batchEdition);
+                const p = computeVariantPrices(v, rates, effectiveBatchEdition);
                 const batchUnit = getUnitDisplayAmount(
                   p.primaryIdr ?? 0,
                   p,
-                  batchEdition,
+                  effectiveBatchEdition,
                   priceCurrency,
                   rates
                 );
                 const queued = batchQueue.find((x) => x.variantId === v.id)?.quantity || 0;
-                const canAddEd = isVariantAvailableInEdition(v, batchEdition);
+                const canAddEd = isVariantAvailableInEdition(v, effectiveBatchEdition);
                 return (
                   <div
                     key={v.id}
@@ -2029,7 +2034,7 @@ export function WishlistView({
                     <div className="flex items-center gap-2.5 min-w-0">
                       <CardImage
                         variant={v}
-                        preferredLang={batchEdition === 'EN' ? 'en' : preferredLang}
+                        preferredLang={effectiveBatchEdition === 'EN' ? 'en' : preferredLang}
                         compact
                         className="h-9 w-6 rounded-xs shrink-0"
                       />
@@ -2065,7 +2070,7 @@ export function WishlistView({
                     <div className="flex items-center gap-1 font-mono shrink-0">
                       {!canAddEd ? (
                         <span className="rounded bg-amber-500/15 border border-amber-500/30 px-2 py-1 text-[10px] font-sans font-semibold text-amber-700 dark:text-amber-300">
-                          Not in {batchEdition}
+                          Not in {effectiveBatchEdition}
                         </span>
                       ) : (
                         <>
@@ -2270,9 +2275,15 @@ export function WishlistView({
                   <button
                     key={ed}
                     type="button"
+                    disabled={actionEdition !== 'mix'}
+                    title={
+                      actionEdition !== 'mix'
+                        ? `Locked to ${actionEdition} Mode`
+                        : undefined
+                    }
                     onClick={() => setEditionFilter(ed)}
-                    className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      editionFilter === ed
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors whitespace-nowrap shrink-0 disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer ${
+                      effectiveEditionFilter === ed
                         ? 'bg-white dark:bg-slate-800 text-slate-950 dark:text-white shadow-xs'
                         : 'text-slate-500 dark:text-slate-400'
                     }`}
